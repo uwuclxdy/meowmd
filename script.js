@@ -1,4 +1,4 @@
-import { showToast, initSidebar, initCodeCopy, initTables, initScrollFade } from './ui.js';
+import { showToast, initSidebar, initCodeCopy, initTables, initScrollFade, initTabs } from './ui.js';
 import { resolveTabId, backfillMtimes, releaseLease, touchLease } from './store.js';
 import { neutralizeMathml, sourceHeadingOffsets } from './markdown.js';
 
@@ -37,12 +37,15 @@ import { neutralizeMathml, sourceHeadingOffsets } from './markdown.js';
     const previewBody = $('#previewBody');
     const resizer = $('#resizer');
     const editorContainer = $('#editorContainer');
-    const modeBtns = Array.from(document.querySelectorAll('.tabs-boxed-wrap .tab-box'));
+    const modeBtns = Array.from(document.querySelectorAll('.tabs-boxed-wrap[aria-label="view mode"] .tab-box'));
+    const widthWrap = $('.width-box');
+    const widthBtns = Array.from(widthWrap.querySelectorAll('.tab-box'));
     const scrollSyncBtn = $('#scrollSyncBtn');
     const copyMdBtn = $('#copyMdBtn');
     const downloadMdBtn = $('#downloadMdBtn');
     const tocContent = $('#tocContent');
     const sidebarEl = $('#contentsPanel');
+    const contentsTip = $('#tip-contents');
     const scrollToTopBtn = $('#scrollToTop');
     const titleInput = $('#titleInput');
     const editorHighlight = $('#editorHighlight');
@@ -584,6 +587,7 @@ just start typing :3`;
     const fileTools = $('#fileTools');
     const fileToggle = $('#fileToggle');
     const narrow = matchMedia('(max-width: 768px)');
+    const wide = matchMedia('(min-width: 1024px)');
     const title = $('.document-title');
     const actions = $('.file-tools');
     function layoutTools() {
@@ -596,26 +600,33 @@ just start typing :3`;
     }
     narrow.addEventListener('change', layoutTools);
     layoutTools();
-    for (const [button, panel] of [[sidebarToggle, sidebarEl], [fileToggle, fileTools]]) {
-        button.addEventListener('click', () => {
-            if (button.getAttribute('aria-expanded') === 'true') {
-                panel.querySelector('[aria-current], input, button')?.focus();
-            }
-        });
-        panel.addEventListener('focusout', (event) => {
-            if (panel.classList.contains('popover') && event.relatedTarget && !panel.contains(event.relatedTarget)
-                && event.relatedTarget !== button && button.getAttribute('aria-expanded') === 'true') button.click();
-        });
-    }
+    fileToggle.addEventListener('click', () => {
+        if (fileToggle.getAttribute('aria-expanded') === 'true') {
+            fileTools.querySelector('[aria-current], input, button')?.focus();
+        }
+    });
+    fileTools.addEventListener('focusout', (event) => {
+        if (event.relatedTarget && !fileTools.contains(event.relatedTarget)
+            && event.relatedTarget !== fileToggle && fileToggle.getAttribute('aria-expanded') === 'true') fileToggle.click();
+    });
 
-    function scrollEditorToOffset(offset) {
-        const cs = getComputedStyle(input);
+    let tocItems = [];
+    let contentsFolded = storage.get('meowmd_contents') === 'folded';
+    let narrowOpen = false;
+    let contentsExitTimer = 0;
+
+    function editorMirror(cs) {
         const mirror = document.createElement('div');
         mirror.style.cssText = 'position:fixed;top:0;left:-9999px;visibility:hidden;white-space:pre-wrap;overflow-wrap:break-word;box-sizing:border-box;';
         for (const prop of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight',
             'letterSpacing', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
             'tabSize', 'fontVariantLigatures', 'overflowWrap']) mirror.style[prop] = cs[prop];
         mirror.style.width = input.clientWidth + 'px';
+        return mirror;
+    }
+    function scrollEditorToOffset(offset) {
+        const cs = getComputedStyle(input);
+        const mirror = editorMirror(cs);
         mirror.appendChild(document.createTextNode(input.value.slice(0, offset)));
         const marker = document.createElement('span');
         marker.textContent = input.value.charAt(offset) || '\u200b';
@@ -625,6 +636,188 @@ just start typing :3`;
         mirror.remove();
         input.scrollTop = Math.max(0, top);
     }
+    function editorTopOffset() {
+        if (!input.value) return 0;
+        const cs = getComputedStyle(input);
+        const mirror = editorMirror(cs);
+        const text = document.createTextNode(input.value);
+        mirror.appendChild(text);
+        document.body.appendChild(mirror);
+        const base = mirror.getBoundingClientRect().top;
+        const target = input.scrollTop;
+        let lo = 0;
+        let hi = input.value.length - 1;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            const range = document.createRange();
+            range.setStart(text, mid);
+            range.setEnd(text, mid + 1);
+            if (range.getBoundingClientRect().top - base >= target - 1) hi = mid;
+            else lo = mid + 1;
+        }
+        mirror.remove();
+        return lo;
+    }
+
+    function previewPlace() {
+        const top = preview.getBoundingClientRect().top;
+        const block = [...previewBody.children].find(el => el.getBoundingClientRect().bottom > top);
+        return block && { block, inset: block.getBoundingClientRect().top - top };
+    }
+    function restorePreviewPlace(place) {
+        if (!place?.block?.isConnected) return;
+        preview.scrollTop += place.block.getBoundingClientRect().top - preview.getBoundingClientRect().top - place.inset;
+    }
+    function captureReading() {
+        return editorContainer.dataset.mode === 'markdown'
+            ? { editorTop: editorTopOffset() }
+            : previewPlace();
+    }
+    function restoreReading(place) {
+        if (place?.editorTop !== undefined) scrollEditorToOffset(place.editorTop);
+        else restorePreviewPlace(place);
+    }
+    let readingRaf = 0;
+    let readingTimer = 0;
+    function holdReading(place, ms) {
+        if (!place) return;
+        cancelAnimationFrame(readingRaf);
+        clearTimeout(readingTimer);
+        restoreReading(place);
+        if (place.editorTop !== undefined && input.value.length > 80000) {
+            readingTimer = setTimeout(() => restoreReading(place), ms);
+            return;
+        }
+        const until = performance.now() + ms;
+        const read = () => (place.editorTop !== undefined ? input.scrollTop : preview.scrollTop);
+        let expected = read();
+        const tick = () => {
+            if (Math.abs(read() - expected) > 2) { readingRaf = 0; return; }
+            restoreReading(place);
+            expected = read();
+            readingRaf = performance.now() < until ? requestAnimationFrame(tick) : 0;
+        };
+        readingRaf = requestAnimationFrame(tick);
+    }
+    function transitionMs(el) {
+        const raw = getComputedStyle(el).transitionDuration.split(',')[0].trim();
+        const value = parseFloat(raw) || 0;
+        return (raw.endsWith('ms') ? value : value * 1000) + 60;
+    }
+    function animMs(el) {
+        return (parseFloat(getComputedStyle(el).animationDuration) || 0) * 1000 + 20;
+    }
+
+    function contentsExpanded() {
+        return wide.matches ? (!contentsFolded && tocItems.length > 0) : narrowOpen;
+    }
+    function syncContentsUi() {
+        const open = contentsExpanded();
+        sidebarToggle.setAttribute('aria-expanded', String(open));
+        // PLACEHOLDER(copy)
+        if (contentsTip) contentsTip.textContent = open ? 'close contents' : 'open contents';
+    }
+    function updateTocActive() {
+        if (!tocItems.length || editorContainer.dataset.mode === 'markdown') return;
+        const top = preview.getBoundingClientRect().top + 48;
+        const atBottom = preview.scrollTop + preview.clientHeight >= preview.scrollHeight - 2;
+        const active = atBottom
+            ? tocItems[tocItems.length - 1]
+            : tocItems.findLast(item => item.el.getBoundingClientRect().top <= top);
+        const current = tocContent.querySelector('.nav-item.active');
+        if (current === active?.link) return;
+        if (current) {
+            current.classList.remove('active');
+            current.removeAttribute('aria-current');
+        }
+        if (active) {
+            active.link.classList.add('active');
+            active.link.setAttribute('aria-current', 'true');
+            if (contentsExpanded()) {
+                const row = active.link.getBoundingClientRect();
+                const box = (wide.matches ? tocContent : sidebarEl).getBoundingClientRect();
+                if (row.top < box.top || row.bottom > box.bottom) active.link.scrollIntoView({ block: 'nearest' });
+            }
+        }
+    }
+    function applyContentsList() {
+        if (wide.matches) {
+            document.documentElement.dataset.contents = contentsFolded ? 'folded' : 'open';
+            sidebarEl.hidden = sidebarToggle.hidden = tocItems.length === 0;
+        } else {
+            sidebarToggle.hidden = false;
+        }
+        syncContentsUi();
+        updateTocActive();
+    }
+    function syncContentsMode() {
+        sidebarEl.classList.toggle('popover', !wide.matches);
+        sidebarEl.classList.toggle('card', wide.matches);
+        clearTimeout(contentsExitTimer);
+        sidebarEl.classList.remove('closing');
+        if (wide.matches) narrowOpen = false;
+        else sidebarEl.hidden = true;
+        applyContentsList();
+    }
+    function openContentsPanel() {
+        clearTimeout(contentsExitTimer);
+        sidebarEl.classList.remove('closing');
+        sidebarEl.hidden = false;
+        narrowOpen = true;
+        syncContentsUi();
+        updateTocActive();
+        sidebarEl.querySelector('.nav-item[aria-current="true"], .nav-item')?.focus({ preventScroll: true });
+    }
+    function closeContentsPanel(refocus) {
+        if (!narrowOpen) return;
+        narrowOpen = false;
+        syncContentsUi();
+        sidebarEl.classList.add('closing');
+        clearTimeout(contentsExitTimer);
+        contentsExitTimer = setTimeout(() => {
+            sidebarEl.hidden = true;
+            sidebarEl.classList.remove('closing');
+        }, animMs(sidebarEl));
+        if (refocus) sidebarToggle.focus({ preventScroll: true });
+    }
+    sidebarToggle.addEventListener('click', () => {
+        if (wide.matches) {
+            if (!tocItems.length) return;
+            const place = captureReading();
+            contentsFolded = !contentsFolded;
+            storage.set('meowmd_contents', contentsFolded ? 'folded' : 'open');
+            document.documentElement.dataset.contents = contentsFolded ? 'folded' : 'open';
+            syncContentsUi();
+            const ms = transitionMs(sidebarEl);
+            holdReading(place, ms);
+            if (!contentsFolded) {
+                updateTocActive();
+                setTimeout(updateTocActive, ms);
+            }
+        } else if (narrowOpen) {
+            closeContentsPanel(false);
+        } else {
+            openContentsPanel();
+        }
+    });
+    document.addEventListener('pointerdown', (e) => {
+        if (narrowOpen && !sidebarEl.contains(e.target) && !sidebarToggle.contains(e.target)) closeContentsPanel(false);
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && narrowOpen) {
+            e.stopPropagation();
+            closeContentsPanel(true);
+        }
+    });
+    sidebarEl.addEventListener('focusout', (event) => {
+        if (!narrowOpen || !event.relatedTarget || sidebarEl.contains(event.relatedTarget)) return;
+        if (event.relatedTarget !== sidebarToggle) closeContentsPanel(false);
+    });
+    wide.addEventListener('change', () => {
+        const place = editorContainer.dataset.mode === 'markdown' ? null : previewPlace();
+        syncContentsMode();
+        restorePreviewPlace(place);
+    });
 
     function buildToc() {
         const headings = Array.from(previewBody.querySelectorAll('h1, h2, h3, h4, h5, h6'))
@@ -635,6 +828,7 @@ just start typing :3`;
         tocItems = items;
         if (headings.length === 0) {
             tocContent.innerHTML = '<p class="toc-empty">start typing to see headings...</p>';
+            applyContentsList();
             return;
         }
 
@@ -659,7 +853,7 @@ just start typing :3`;
             span.textContent = text;
             btn.appendChild(span);
             btn.addEventListener('click', () => {
-                sidebarToggle.click();
+                if (!wide.matches) closeContentsPanel(false);
                 if (editorContainer.dataset.mode === 'markdown') {
                     scrollEditorToOffset(sourceOffsets[index] ?? 0);
                     input.focus({ preventScroll: true });
@@ -675,34 +869,9 @@ just start typing :3`;
         items.forEach((it) => tocContent.appendChild(it.link));
 
         initSidebar();
-        updateTocActive();
+        applyContentsList();
     }
 
-    function updateTocActive() {
-        if (!tocItems.length) return;
-        const top = preview.getBoundingClientRect().top + 48;
-        const atBottom = preview.scrollTop + preview.clientHeight >= preview.scrollHeight - 2;
-        const active = atBottom
-            ? tocItems[tocItems.length - 1]
-            : tocItems.findLast(item => item.el.getBoundingClientRect().top <= top);
-        const current = tocContent.querySelector('.nav-item.active');
-        if (current === active?.link) return;
-        if (current) {
-            current.classList.remove('active');
-            current.removeAttribute('aria-current');
-        }
-        if (active) {
-            active.link.classList.add('active');
-            active.link.setAttribute('aria-current', 'true');
-            if (!sidebarEl.hidden) {
-                const row = active.link.getBoundingClientRect();
-                const box = sidebarEl.getBoundingClientRect();
-                if (row.top < box.top || row.bottom > box.bottom) active.link.scrollIntoView({ block: 'nearest' });
-            }
-        }
-    }
-
-    let tocItems = [];
     let tocScrollQueued = false;
     preview.addEventListener('scroll', () => {
         if (!tocScrollQueued) {
@@ -736,21 +905,35 @@ just start typing :3`;
     const markdownMode = modeBtns.find(btn => btn.dataset.mode === 'markdown');
     let readingPosition;
     function applyMode(mode) {
-        if (editorContainer.dataset.mode !== 'markdown') {
-            const top = preview.getBoundingClientRect().top;
-            const block = [...previewBody.children].find(el => el.getBoundingClientRect().bottom > top);
-            readingPosition = block && { block, inset: block.getBoundingClientRect().top - top };
-        }
+        if (editorContainer.dataset.mode !== 'markdown') readingPosition = previewPlace();
         editorContainer.dataset.mode = mode;
+        const wasHidden = widthWrap.hidden;
+        widthWrap.hidden = mode === 'markdown';
+        if (wasHidden && !widthWrap.hidden) initTabs(document);
         if (highlightPending && mode !== 'preview') renderEditorHighlight();
-        if (mode !== 'markdown' && readingPosition?.block.isConnected) {
-            const { block, inset } = readingPosition;
-            preview.scrollTop += block.getBoundingClientRect().top - preview.getBoundingClientRect().top - inset;
-        }
+        if (mode !== 'markdown') restorePreviewPlace(readingPosition);
         syncEditorHighlightScroll();
+        updateTocActive();
         storage.set(narrow.matches ? 'meowmd_mode_narrow' : 'meowmd_mode', mode);
     }
     modeBtns.forEach(btn => btn.addEventListener('click', () => applyMode(btn.dataset.mode)));
+
+    /* ---------- preview text width ---------- */
+    const storedWidth = storage.get('meowmd_width');
+    let widthStep = storedWidth === '65' || storedWidth === '90' ? storedWidth : 'now';
+    function setWidth(step, keepPlace) {
+        const place = keepPlace && editorContainer.dataset.mode !== 'markdown' ? previewPlace() : null;
+        if (step === 'now') delete document.documentElement.dataset.width;
+        else document.documentElement.dataset.width = step;
+        widthBtns.forEach(btn => btn.classList.toggle('active', btn.dataset.width === step));
+        restorePreviewPlace(place);
+        updateTocActive();
+    }
+    widthBtns.forEach(btn => btn.addEventListener('click', () => {
+        widthStep = btn.dataset.width;
+        storage.set('meowmd_width', widthStep);
+        setWidth(widthStep, true);
+    }));
     $('#startWriting').addEventListener('click', () => {
         if (editorContainer.dataset.mode === 'preview') markdownMode.click();
         input.focus();
@@ -1121,6 +1304,9 @@ just start typing :3`;
 
     /* ---------- init ---------- */
     Object.keys(LANGUAGE_ALIASES).forEach((alias) => aliasLanguage(alias, LANGUAGE_ALIASES[alias]));
+    setWidth(widthStep, false);
+    initTabs(document);
+    syncContentsMode();
     const modeKey = () => (narrow.matches ? 'meowmd_mode_narrow' : 'meowmd_mode');
     const savedMode = storage.get(modeKey());
     const initialMode = modeBtns.find(btn => btn.dataset.mode === savedMode)
