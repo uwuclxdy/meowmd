@@ -77,3 +77,50 @@ export function collectCursorSelectors(sheets) {
   });
   return { pointer: [...buckets.pointer], inert: [...buckets.inert], blocked: [...buckets.blocked] };
 }
+
+/* The same buckets walked in slices, so the first paint is not held behind a
+   full CSSOM scan; `done` gets the finished buckets while the caller keeps its
+   semantic baseline live for the frames before that. */
+export function collectCursorSelectorsChunked(sheets, done, perSlice = 120) {
+  const pending = [...(sheets || [])];
+  const buckets = { pointer: new Set(), inert: new Set(), blocked: new Set() };
+  const stack = [];
+  const bucketFor = c => c === 'pointer' ? buckets.pointer
+    : c === 'default' ? buckets.inert
+    : c === 'not-allowed' ? buckets.blocked : null;
+  const step = () => {
+    let n = 0;
+    while (n < perSlice) {
+      while (stack.length && stack[stack.length - 1].i >= stack[stack.length - 1].rules.length) stack.pop();
+      if (!stack.length) {
+        if (!pending.length) {
+          done({ pointer: [...buckets.pointer], inert: [...buckets.inert], blocked: [...buckets.blocked] });
+          return;
+        }
+        let rules = null;
+        try { rules = pending.shift().cssRules; } catch { /* cross-origin sheet */ continue; }
+        if (!rules) continue;
+        stack.push({ rules, i: 0 });
+        continue;
+      }
+      const top = stack[stack.length - 1];
+      const rule = top.rules[top.i++];
+      n++;
+      if (rule.selectorText && rule.style) {
+        const bucket = bucketFor(rule.style.cursor);
+        if (bucket) for (const part of splitSelectorList(rule.selectorText)) {
+          if (UNUSABLE.test(part)) continue;
+          const clean = part.replace(STATE_PSEUDO, '').trim();
+          if (!clean) continue;
+          for (const b of Object.values(buckets)) b.delete(clean);
+          bucket.add(clean);
+        }
+      }
+      let nested = null;
+      try { nested = rule.cssRules; } catch { /* unreadable rule */ }
+      if (nested) stack.push({ rules: nested, i: 0 });
+    }
+    setTimeout(step, 0);
+  };
+  step();
+}

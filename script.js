@@ -1,4 +1,4 @@
-import { showToast, initSidebar, initCodeCopy } from './ui.js';
+import { showToast, initSidebar, initCodeCopy, initTables, initScrollFade } from './ui.js';
 
 (() => {
     'use strict';
@@ -21,15 +21,13 @@ import { showToast, initSidebar, initCodeCopy } from './ui.js';
     const preview = $('#previewContent');
     const previewBody = $('#previewBody');
     const resizer = $('#resizer');
-    const inputPane = $('#inputPane');
-    const previewPane = $('#previewPane');
     const editorContainer = $('#editorContainer');
     const modeBtns = Array.from(document.querySelectorAll('.tabs-boxed-wrap .tab-box'));
     const scrollSyncBtn = $('#scrollSyncBtn');
     const copyMdBtn = $('#copyMdBtn');
     const downloadMdBtn = $('#downloadMdBtn');
     const tocContent = $('#tocContent');
-    const sidebarEl = $('#sidebar');
+    const sidebarEl = $('#contentsPanel');
     const scrollToTopBtn = $('#scrollToTop');
     const titleInput = $('#titleInput');
     const editorHighlight = $('#editorHighlight');
@@ -224,7 +222,10 @@ just start typing :3`;
     });
 
     /* ---------- editor highlight ---------- */
+    let highlightPending = false;
     function renderEditorHighlight() {
+        highlightPending = editorContainer.dataset.mode === 'preview';
+        if (highlightPending) return;
         if (!editorHighlightCode || !window.Prism || !Prism.languages.markdown) {
             editorHighlightWrap.classList.add('no-highlight');
             return;
@@ -282,15 +283,16 @@ just start typing :3`;
         return html.replace(/<pre><code(?: class="language-([\w+#.-]+)")?>([\s\S]*?)<\/code><\/pre>/g,
             (match, lang, codeHtml) => {
                 const language = normalizeLanguage(lang);
-                const text = escapeHtml(decodeHtml(codeHtml));
-                const collapsed = collapsedBlocks.has(text);
+                const raw = decodeHtml(codeHtml);
+                const text = escapeHtml(raw);
+                const collapsed = collapsedBlocks.has(raw);
                 return `<div class="code-block">
-                    <div class="code-head" role="button" tabindex="0" aria-expanded="${!collapsed}"
+                    <button class="code-head" type="button" aria-expanded="${!collapsed}"
                         aria-label="${collapsed ? 'expand' : 'collapse'} code block (${language})">
-                        <svg class="collapse-arrow${collapsed ? ' collapsed' : ''}" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+                        <svg class="collapse-arrow" aria-hidden="true"><use href="#i-chevron-down"/></svg>
                         <span class="language-label">${language}</span>
-                    </div>
-                    <div class="code-body code-content${collapsed ? ' collapsed' : ''}" data-raw="${text}"${collapsed ? ' style="max-height:0px"' : ''}>
+                    </button>
+                    <div class="code-body code-content" data-raw="${text}"${collapsed ? ' hidden' : ''}>
                         <button class="code-copy" type="button" aria-label="copy code">
                             <svg class="icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
                             <svg class="icon-check" hidden aria-hidden="true"><use href="#i-check"/></svg>
@@ -307,6 +309,11 @@ just start typing :3`;
             el.innerHTML = ent;
             return el.textContent;
         });
+    }
+
+    function enableScroll(el) {
+        el.dataset.scrollFade = '';
+        el.tabIndex = 0;
     }
 
     function wrapTables(root) {
@@ -333,7 +340,11 @@ just start typing :3`;
             return;
         }
         previewBody.innerHTML = processCodeBlocks(DOMPurify.sanitize(html, { FORBID_ATTR: ['style'] }));
+        $('#emptyPreview').hidden = markdown.trim() !== '';
         wrapTables(previewBody);
+        initTables();
+        previewBody.querySelectorAll('.table-wrap, pre').forEach(enableScroll);
+        initScrollFade();
         if (window.Prism) {
             previewBody.querySelectorAll('pre code[class*="language-"]').forEach((block) => {
                 if (block.classList.contains('language-mermaid')) return;
@@ -377,6 +388,7 @@ just start typing :3`;
             icon.className = 'callout-icon';
             icon.innerHTML = `<svg aria-hidden="true"><use href="#${glyph}"/></svg>`;
             const panel = document.createElement('div');
+            panel.className = 'callout-text';
             const title = document.createElement('div');
             title.className = 'callout-title';
             title.textContent = label;
@@ -417,21 +429,40 @@ just start typing :3`;
         heading.appendChild(btn);
     }
 
-    /* the drawer's own row-close wiring runs once at ui.js init, before the
-       first buildToc: the rows are rebuilt per keystroke, so the page closes
-       the drawer itself on a row tap */
-    function closeDrawer() {
-        if (window.innerWidth > 768) return;
-        sidebarEl.classList.remove('open');
-        document.getElementById('sidebar-overlay')?.classList.remove('open');
-        document.getElementById('hamburger-btn')?.setAttribute('aria-expanded', 'false');
+    const sidebarToggle = $('#sidebarToggle');
+    const fileTools = $('#fileTools');
+    const fileToggle = $('#fileToggle');
+    const narrow = matchMedia('(max-width: 768px)');
+    const title = $('.document-title');
+    const actions = $('.file-tools');
+    function layoutTools() {
+        if (narrow.matches) fileTools.append(title, actions);
+        else {
+            if (fileToggle.getAttribute('aria-expanded') === 'true') fileToggle.click();
+            $('.document-tools').append(title);
+            fileTools.after(actions);
+        }
+    }
+    narrow.addEventListener('change', layoutTools);
+    layoutTools();
+    for (const [button, panel] of [[sidebarToggle, sidebarEl], [fileToggle, fileTools]]) {
+        button.addEventListener('click', () => {
+            if (button.getAttribute('aria-expanded') === 'true') {
+                panel.querySelector('[aria-current], input, button')?.focus();
+            }
+        });
+        panel.addEventListener('focusout', (event) => {
+            if (panel.classList.contains('popover') && event.relatedTarget && !panel.contains(event.relatedTarget)
+                && event.relatedTarget !== button && button.getAttribute('aria-expanded') === 'true') button.click();
+        });
     }
 
     function buildToc() {
-        const headings = Array.from(previewBody.querySelectorAll('h1, h2, h3'))
+        const headings = Array.from(previewBody.querySelectorAll('h1, h2, h3, h4, h5, h6'))
             .filter((h) => !h.closest('section.footnotes'));
         const items = [];
 
+        tocItems = items;
         if (headings.length === 0) {
             tocContent.innerHTML = '<p class="toc-empty">start typing to see headings...</p>';
             return;
@@ -457,11 +488,10 @@ just start typing :3`;
             span.textContent = text;
             btn.appendChild(span);
             btn.addEventListener('click', () => {
-                closeDrawer();
-                const hRect = heading.getBoundingClientRect();
-                const pRect = preview.getBoundingClientRect();
-                const scrollTarget = hRect.top - pRect.top + preview.scrollTop - 48;
-                preview.scrollTo({ top: scrollTarget, behavior: 'smooth' });
+                sidebarToggle.click();
+                if (editorContainer.dataset.mode === 'markdown') previewMode.click();
+                preview.focus({ preventScroll: true });
+                heading.scrollIntoView({ block: 'start' });
             });
             items.push({ el: heading, link: btn, level });
         });
@@ -469,22 +499,15 @@ just start typing :3`;
         tocContent.innerHTML = '';
         items.forEach((it) => tocContent.appendChild(it.link));
 
-        tocItems = items;
-        // rows are rebuilt per keystroke, so each build wires the new rows' dots
         initSidebar();
         updateTocActive();
     }
 
     function updateTocActive() {
-        let active = null;
-        const previewRect = preview.getBoundingClientRect();
-        tocItems.forEach((it) => {
-            const rect = it.el.getBoundingClientRect();
-            if (rect.top <= previewRect.top + 120 && rect.bottom >= previewRect.top) {
-                if (!active || rect.top <= active.el.getBoundingClientRect().top) active = it;
-            }
-        });
+        const top = preview.getBoundingClientRect().top + 48;
+        const active = tocItems.findLast(item => item.el.getBoundingClientRect().top <= top);
         const current = tocContent.querySelector('.nav-item.active');
+        if (current === active?.link) return;
         if (current) {
             current.classList.remove('active');
             current.removeAttribute('aria-current');
@@ -513,80 +536,40 @@ just start typing :3`;
         if (header) toggleCodeBlock(header);
     });
 
-    preview.addEventListener('keydown', (e) => {
-        if (e.key !== 'Enter' && e.key !== ' ') return;
-        const header = e.target.closest('.code-head');
-        if (!header) return;
-        e.preventDefault();
-        toggleCodeBlock(header);
-    });
-
     function toggleCodeBlock(header) {
-        const block = header.closest('.code-block');
-        const content = block.querySelector('.code-content');
-        const arrow = header.querySelector('.collapse-arrow');
-        const raw = content.dataset.raw || '';
-        const collapsed = content.classList.toggle('collapsed');
-        if (collapsed) {
-            collapsedBlocks.add(raw);
-        } else {
-            collapsedBlocks.delete(raw);
-        }
-        arrow.classList.toggle('collapsed', collapsed);
-        header.setAttribute('aria-expanded', String(!collapsed));
+        const content = header.nextElementSibling;
+        if (!content?.matches('.code-content')) return;
+        const raw = content.dataset.raw;
+        content.hidden = !content.hidden;
+        if (content.hidden) collapsedBlocks.add(raw);
+        else collapsedBlocks.delete(raw);
+        header.setAttribute('aria-expanded', String(!content.hidden));
         const language = header.querySelector('.language-label')?.textContent || '';
-        header.setAttribute('aria-label', `${collapsed ? 'expand' : 'collapse'} code block (${language})`);
-        content.style.maxHeight = collapsed ? '0px' : content.scrollHeight + 'px';
+        header.setAttribute('aria-label', `${content.hidden ? 'expand' : 'collapse'} code block (${language})`);
     }
 
-    /* ---------- sidebar collapse (desktop) ---------- */
-    /* ui.js's controller owns the .rail class on click; it ran first (this
-       module imports it), so this listener observes the new state, persists
-       it and re-labels the button in the page's own voice */
-    const sidebarToggle = $('#sidebarToggle');
-    if (sidebarToggle) {
-        const syncSidebarToggle = () => {
-            const folded = sidebarEl.classList.contains('rail');
-            sidebarToggle.setAttribute('aria-expanded', String(!folded));
-            sidebarToggle.setAttribute('aria-label', folded ? 'show contents' : 'hide contents');
-        };
-        sidebarEl.classList.toggle('rail', storage.get('meowmd_sidebar') === 'collapsed');
-        syncSidebarToggle();
-        sidebarToggle.addEventListener('click', () => {
-            storage.set('meowmd_sidebar', sidebarEl.classList.contains('rail') ? 'collapsed' : 'open');
-            syncSidebarToggle();
-        });
-    }
-
-    /* ---------- view modes ---------- */
-    const MODES = ['split', 'markdown', 'preview'];
-    let currentMode = 'split';
-    let savedEditorTop = 0;
-    let savedPreviewTop = 0;
+    const previewMode = modeBtns.find(btn => btn.dataset.mode === 'preview');
+    const markdownMode = modeBtns.find(btn => btn.dataset.mode === 'markdown');
+    let readingPosition;
     function applyMode(mode) {
-        if (!MODES.includes(mode)) mode = 'split';
-        if (currentMode !== 'preview') savedEditorTop = input.scrollTop;
-        if (currentMode !== 'markdown') savedPreviewTop = preview.scrollTop;
-        currentMode = mode;
-        editorContainer.dataset.mode = mode;
-        if (mode !== 'split') {
-            inputPane.style.width = '';
-        } else {
-            const savedSplit = storage.get('meowmd_split');
-            if (savedSplit) inputPane.style.width = savedSplit;
+        if (editorContainer.dataset.mode !== 'markdown') {
+            const top = preview.getBoundingClientRect().top;
+            const block = [...previewBody.children].find(el => el.getBoundingClientRect().bottom > top);
+            readingPosition = block && { block, inset: block.getBoundingClientRect().top - top };
         }
-        modeBtns.forEach((btn) => {
-            const active = btn.dataset.mode === mode;
-            btn.classList.toggle('active', active);
-            btn.setAttribute('aria-pressed', String(active));
-        });
-        input.scrollTop = savedEditorTop;
-        preview.scrollTop = savedPreviewTop;
+        editorContainer.dataset.mode = mode;
+        if (highlightPending && mode !== 'preview') renderEditorHighlight();
+        if (mode !== 'markdown' && readingPosition?.block.isConnected) {
+            const { block, inset } = readingPosition;
+            preview.scrollTop += block.getBoundingClientRect().top - preview.getBoundingClientRect().top - inset;
+        }
         syncEditorHighlightScroll();
         storage.set('meowmd_mode', mode);
     }
-    modeBtns.forEach((btn) => {
-        btn.addEventListener('click', () => applyMode(btn.dataset.mode));
+    modeBtns.forEach(btn => btn.addEventListener('click', () => applyMode(btn.dataset.mode)));
+    $('#startWriting').addEventListener('click', () => {
+        if (editorContainer.dataset.mode === 'preview') markdownMode.click();
+        input.focus();
     });
 
     /* ---------- export ---------- */
@@ -671,7 +654,7 @@ just start typing :3`;
 
     /* ---------- scroll sync ---------- */
     let scrollSyncActive = storage.get('meowmd_scrollsync') === 'on';
-    let scrollSyncSuppress = null;
+    const mirrored = new WeakMap();
     scrollSyncBtn.classList.toggle('active', scrollSyncActive);
     scrollSyncBtn.setAttribute('aria-pressed', String(scrollSyncActive));
     scrollSyncBtn.addEventListener('click', () => {
@@ -684,13 +667,13 @@ just start typing :3`;
         const srcMax = source.scrollHeight - source.clientHeight;
         const tgtMax = target.scrollHeight - target.clientHeight;
         if (srcMax <= 0 || tgtMax <= 0) return;
-        scrollSyncSuppress = target;
         target.scrollTop = (source.scrollTop / srcMax) * tgtMax;
-        setTimeout(() => { if (scrollSyncSuppress === target) scrollSyncSuppress = null; }, 80);
+        mirrored.set(target, target.scrollTop);
     }
     function handleScrollSync(e) {
-        if (!scrollSyncActive) return;
-        if (e.target === scrollSyncSuppress) return;
+        const expected = mirrored.get(e.target);
+        mirrored.delete(e.target);
+        if (!scrollSyncActive || editorContainer.dataset.mode !== 'split' || expected === e.target.scrollTop) return;
         if (e.target === input) mirrorScroll(input, preview);
         else if (e.target === preview) mirrorScroll(preview, input);
     }
@@ -698,36 +681,35 @@ just start typing :3`;
     preview.addEventListener('scroll', handleScrollSync, { passive: true });
 
     /* ---------- resizer ---------- */
-    let resizing = false;
+    function setSplit(percent) {
+        const value = Math.max(20, Math.min(80, percent));
+        editorContainer.style.setProperty('--split', value + '%');
+        resizer.setAttribute('aria-valuenow', String(Math.round(value)));
+    }
+    const savedSplit = parseFloat(storage.get('meowmd_split'));
+    if (Number.isFinite(savedSplit)) setSplit(savedSplit);
     function persistSplit() {
-        storage.set('meowmd_split', inputPane.style.width);
+        storage.set('meowmd_split', editorContainer.style.getPropertyValue('--split'));
     }
     resizer.addEventListener('pointerdown', (e) => {
-        resizing = true;
+        if (e.button !== 0) return;
         resizer.setPointerCapture(e.pointerId);
         document.body.classList.add('resizing');
         e.preventDefault();
     });
-    document.addEventListener('pointermove', (e) => {
-        if (!resizing) return;
+    resizer.addEventListener('pointermove', (e) => {
+        if (!resizer.hasPointerCapture(e.pointerId)) return;
         const rect = editorContainer.getBoundingClientRect();
-        let pct = ((e.clientX - rect.left) / rect.width) * 100;
-        pct = Math.max(20, Math.min(80, pct));
-        inputPane.style.width = pct + '%';
+        setSplit((e.clientX - rect.left - resizer.offsetWidth / 2) / rect.width * 100);
     });
-    document.addEventListener('pointerup', () => {
-        if (!resizing) return;
-        resizing = false;
+    resizer.addEventListener('lostpointercapture', () => {
         document.body.classList.remove('resizing');
         persistSplit();
     });
     resizer.addEventListener('keydown', (e) => {
         if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
         e.preventDefault();
-        let pct = parseFloat(String(inputPane.style.width).replace('%', '')) || 50;
-        pct += e.key === 'ArrowRight' ? 2 : -2;
-        pct = Math.max(20, Math.min(80, pct));
-        inputPane.style.width = pct + '%';
+        setSplit(Number(resizer.getAttribute('aria-valuenow')) + (e.key === 'ArrowRight' ? 2 : -2));
         persistSplit();
     });
 
@@ -761,10 +743,6 @@ just start typing :3`;
     const mermaidCache = new Map();      // theme+source -> sanitized svg
     const mermaidInflight = new Map();   // theme+source -> Promise<sanitized svg>
 
-    /* no prism grammar exists for mermaid; stub it so the editor's markdown
-       grammar does not ask the autoloader for prism-mermaid (which 404s) */
-    if (window.Prism) Prism.languages.mermaid = {};
-
     function mermaidTheme() {
         return document.documentElement.dataset.theme === 'light' ? 'default' : 'dark';
     }
@@ -773,7 +751,7 @@ just start typing :3`;
     }
 
     function loadMermaid() {
-        if (window.mermaid) return Promise.resolve(window.mermaid);
+        if (typeof window.mermaid?.render === 'function') return Promise.resolve(window.mermaid);
         if (mermaidLoading) return mermaidLoading;
         mermaidLoading = new Promise((resolve, reject) => {
             const s = document.createElement('script');
@@ -795,6 +773,9 @@ just start typing :3`;
                 m.initialize({
                     startOnLoad: false,
                     securityLevel: 'strict',
+                    htmlLabels: false,
+                    flowchart: { htmlLabels: false },
+                    suppressErrorRendering: true,
                     theme,
                     fontFamily: '"Onest", ui-sans-serif, system-ui, sans-serif',
                     themeVariables: { background: 'transparent' },
@@ -811,16 +792,21 @@ just start typing :3`;
         return (h >>> 0).toString(36);
     }
 
-    /* the copy button lives inside .code-content, so the diagram replaces the
-       source block beside it and never the whole container */
     function mountMermaid(content, svg) {
-        content.querySelector('.mermaid-diagram')?.remove();
-        content.querySelector('pre')?.remove();
         const diagram = document.createElement('div');
         diagram.className = 'mermaid-diagram';
         diagram.innerHTML = svg;
+        const drawing = diagram.querySelector('svg');
+        if (!drawing) return;
+        const width = drawing.viewBox.baseVal.width;
+        if (width > 0) drawing.setAttribute('width', String(width));
+        // Keep the source available to the copy button, including on a cache hit.
+        content.querySelector('pre').hidden = true;
+        content.querySelector('.mermaid-diagram')?.remove();
         content.appendChild(diagram);
         content.classList.add('mermaid-rendered');
+        enableScroll(diagram);
+        initScrollFade();
     }
 
     async function renderMermaidBlock(block) {
@@ -851,9 +837,15 @@ just start typing :3`;
             mermaidInflight.set(key, inflight);
         }
         try {
-            mountMermaid(content, await inflight);
+            const svg = await inflight;
+            if (content.isConnected && key === mermaidKey(source)) mountMermaid(content, svg);
         } catch (err) {
+            if (!content.isConnected || key !== mermaidKey(source)) return;
+            content.querySelector('.mermaid-diagram')?.remove();
+            content.querySelector('pre').hidden = false;
             content.classList.remove('mermaid-rendered');
+            // PLACEHOLDER(copy)
+            showToast('danger', 'diagram unavailable', 'showing the source');
         }
     }
 
@@ -875,11 +867,9 @@ just start typing :3`;
     }
 
     /* ---------- init ---------- */
-    if (window.Prism && Prism.plugins && Prism.plugins.autoloader) {
-        Prism.plugins.autoloader.languages_path = 'vendor/prism/components/';
-    }
     Object.keys(LANGUAGE_ALIASES).forEach((alias) => aliasLanguage(alias, LANGUAGE_ALIASES[alias]));
-    applyMode(storage.get('meowmd_mode') || 'split');
+    const savedMode = storage.get('meowmd_mode');
+    (modeBtns.find(btn => btn.dataset.mode === savedMode) || $('.tab-box.active')).click();
     renderPreview();
     renderEditorHighlight();
     updateWordCount();

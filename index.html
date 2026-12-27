@@ -11,8 +11,7 @@
     <script src="vendor/marked.min.js"></script>
     <script src="vendor/marked-footnote.umd.js"></script>
     <script src="vendor/purify.min.js"></script>
-    <script src="vendor/prism/prism-core.min.js"></script>
-    <script src="vendor/prism/prism-autoloader.min.js"></script>
+    <script src="vendor/prism/prism-core.min.js" data-manual></script>
     <script src="vendor/prism/components/prism-markup.min.js"></script>
     <script src="vendor/prism/components/prism-markdown.min.js"></script>
     <script src="vendor/prism/components/prism-clike.min.js"></script>
@@ -20,9 +19,30 @@
     <script src="vendor/prism/components/prism-objectivec.min.js"></script>
     <script src="vendor/prism/components/prism-fsharp.min.js"></script>
     <script src="vendor/prism/components/prism-visual-basic.min.js"></script>
+    <script defer src="vendor/prism/components/prism-css.min.js"></script>
+    <script defer src="vendor/prism/components/prism-javascript.min.js"></script>
+    <script defer src="vendor/prism/components/prism-typescript.min.js"></script>
+    <script defer src="vendor/prism/components/prism-jsx.min.js"></script>
+    <script defer src="vendor/prism/components/prism-tsx.min.js"></script>
+    <script defer src="vendor/prism/components/prism-json.min.js"></script>
+    <script defer src="vendor/prism/components/prism-bash.min.js"></script>
+    <script defer src="vendor/prism/components/prism-cpp.min.js"></script>
+    <script defer src="vendor/prism/components/prism-csharp.min.js"></script>
+    <script defer src="vendor/prism/components/prism-diff.min.js"></script>
+    <script defer src="vendor/prism/components/prism-go.min.js"></script>
+    <script defer src="vendor/prism/components/prism-java.min.js"></script>
+    <script defer src="vendor/prism/components/prism-kotlin.min.js"></script>
+    <script defer src="vendor/prism/components/prism-python.min.js"></script>
+    <script defer src="vendor/prism/components/prism-ruby.min.js"></script>
+    <script defer src="vendor/prism/components/prism-rust.min.js"></script>
+    <script defer src="vendor/prism/components/prism-sql.min.js"></script>
+    <script defer src="vendor/prism/components/prism-swift.min.js"></script>
+    <script defer src="vendor/prism/components/prism-toml.min.js"></script>
+    <script defer src="vendor/prism/components/prism-yaml.min.js"></script>
     <script>
-        const saved = localStorage.getItem('cloudy-theme');
-        if (saved) document.documentElement.dataset.theme = saved;
+        try {
+            if (localStorage.getItem('cloudy-theme') === 'light') document.documentElement.dataset.theme = 'light';
+        } catch { /* storage disabled */ }
     </script>
     <link rel="stylesheet" href="tokens.css">
     <link rel="stylesheet" href="components.css">
@@ -37,12 +57,15 @@
 
        Drawing contract, on every symbol: viewBox 0 0 16 16, fill none, stroke
        currentColor, stroke-width 1.5, round caps, round joins. The round join
-       is the corner treatment: every corner in the set gets the same 0.75-unit
-       outer radius from it, so no path carries an rx of its own.
+       gives a corner its 0.75-unit outer radius. Two paths round corners of
+       their own: i-home at the foot (r 1.3) and i-columns all round (r 2).
 
        Grid: a closed shape bounds 2..14 (a circle container r 6.5 at 8,8), an
-       open stroke runs 3..13, a chevron arm is 5 on each axis, a dot is a
-       0.01-long round-capped segment. -->
+       open stroke runs 2..14 (i-lock's shackle top dips to 1.5 and i-home's
+       roof runs 1.9..14.1). A chevron arm
+       is 5 on each axis, an arrow head arm runs 2.75 to 4 (4 on the four
+       i-arrows and i-external, 3.5 on i-download and i-upload, 3.33 on
+       i-refresh, 2.75 on i-undo), a dot is a 0.01-long round-capped segment. -->
 
   <!-- marks -->
   <symbol id="i-minus" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -92,9 +115,7 @@
     <path d="M10.5 10.5L14 14"/>
   </symbol>
   <symbol id="i-settings" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M2.5 5.5H13.5M2.5 10.5H13.5"/>
-    <circle cx="6" cy="5.5" r="1.75"/>
-    <circle cx="10" cy="10.5" r="1.75"/>
+    <path d="M2.5 5.5H3.25M8.75 5.5H13.5M2.5 10.5H7.25M12.75 10.5H13.5"/><circle cx="6" cy="5.5" r="2"/><circle cx="10" cy="10.5" r="2"/>
   </symbol>
   <symbol id="i-bell" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
     <path d="M4.5 7.5a3.5 3.5 0 0 1 7 0v3l1.5 2h-10l1.5-2z"/>
@@ -105,8 +126,7 @@
     <path d="M3.25 13.75a4.75 4.75 0 0 1 9.5 0"/>
   </symbol>
   <symbol id="i-lock" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M2.5 7h11v6.5h-11z"/>
-    <path d="M5 7V5.25a3 3 0 016 0V7"/>
+    <path d="M3.5 7h9v6.5h-9z"/><path d="M4.5 7V5a3.5 3.5 0 017 0v2"/>
   </symbol>
   <symbol id="i-menu" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
     <path d="M2.5 4.5H13.5M2.5 8H13.5M2.5 11.5H13.5"/>
@@ -123,6 +143,12 @@
   </symbol>
   <symbol id="i-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
     <path d="M14 8.8A6 6 0 1 1 7.2 2a4.8 4.8 0 0 0 6.8 6.8z"/>
+  </symbol>
+  <symbol id="i-home" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M1.9 7.6L8 2.2L14.1 7.6M3.6 6.4V12.4A1.3 1.3 0 0 0 4.9 13.7H11.1A1.3 1.3 0 0 0 12.4 12.4V6.4"/>
+  </symbol>
+  <symbol id="i-columns" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 2.75H12A2 2 0 0 1 14 4.75V11.25A2 2 0 0 1 12 13.25H4A2 2 0 0 1 2 11.25V4.75A2 2 0 0 1 4 2.75zM8 2.75V13.25"/>
   </symbol>
 
   <!-- files and code -->
@@ -168,15 +194,13 @@
   <symbol id="i-more" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
     <circle cx="8" cy="3.5" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="8" cy="12.5" r="1"/>
   </symbol>
+  <!-- i-refresh derives from Lucide refresh-cw; notice: third_party/lucide/LICENSE -->
   <symbol id="i-refresh" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M3.5 8A4.5 4.5 0 0 1 12.5 8"/>
-    <path d="M11 6.5L12.5 8L14 6.5"/>
-    <path d="M12.5 8A4.5 4.5 0 0 1 3.5 8"/>
-    <path d="M5 9.5L3.5 8L2 9.5"/>
+    <path d="M2 8A6 6 0 0 1 12 3.53L14 5.33"/><path d="M14 2V5.33H10.67"/><path d="M14 8A6 6 0 0 1 4 12.47L2 10.67"/><path d="M2 14V10.67H5.33"/>
   </symbol>
+  <!-- i-undo derives from Lucide undo-2; notice: third_party/lucide/LICENSE -->
   <symbol id="i-undo" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M2.5 8a5.5 5.5 0 1 0 9-4.2"/>
-    <path d="M11.5 2.25v1.55H9.2"/>
+    <path d="M4.75 8.5L2 5.75l2.75-2.75"/><path d="M2 5.75h7.875a4.125 4.125 0 010 8.25H6.5"/>
   </symbol>
   <symbol id="i-external" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
     <path d="M13.5 9v4.5h-11v-11H7"/>
@@ -218,123 +242,73 @@
 
     <a class="skip-link" href="#mainCol">skip to content</a>
 
-    <div class="mobile-topbar">
-        <div class="logo-name">meowmd</div>
-        <div class="mobile-actions">
-            <button class="btn btn-icon" data-theme-toggle aria-pressed="false" aria-label="switch to light theme">
-                <svg class="icon-sun" aria-hidden="true"><use href="#i-sun"/></svg>
-                <svg class="icon-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+    <header class="app-bar">
+        <div class="document-tools">
+            <button class="btn btn-secondary" id="sidebarToggle" aria-expanded="false" aria-controls="contentsPanel" aria-haspopup="true" aria-label="open contents">
+                <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg><span>contents</span>
             </button>
-            <button class="hamburger" id="hamburger-btn" aria-label="open contents" aria-controls="sidebar"
-                aria-expanded="false">
-                <svg aria-hidden="true"><use href="#i-menu"/></svg>
-            </button>
+            <nav class="popover contents" id="contentsPanel" aria-label="document contents" hidden>
+                <div class="nav-group-label">contents</div>
+                <div id="tocContent"></div>
+            </nav>
+            <label class="document-title">
+                <img src="favicon.svg" alt="meowmd" width="28" height="28">
+                <span class="sr-only">document title</span>
+                <input type="text" id="titleInput" class="input name-field" placeholder="untitled" spellcheck="false" autocomplete="off">
+            </label>
         </div>
-    </div>
-
-    <div class="sidebar-overlay" id="sidebar-overlay"></div>
-
-    <div class="layout">
-        <nav class="sidebar" id="sidebar" aria-label="document contents">
-            <div class="sidebar-logo">
-                <span class="sona" aria-hidden="true">
-                    <svg viewBox="0 0 32 32" aria-hidden="true">
-                        <path d="M11.8 4.1 L11.2 8.9 L16.2 8.3 Z" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-                        <path d="M23 4.1 L23.6 8.9 L18.4 8.3 Z" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-                        <path d="M12.2 7.3 H20.8 Q26.6 7.3 26.6 13.1 V16.5 Q26.6 22.3 20.8 22.3 H15.2 L10.6 24.9 Q8.3 26.1 8.3 24.3 V13.1 Q8.3 7.3 12.2 7.3 Z" fill="currentColor"/>
-                        <path d="M12.7 11.9 L16.9 15 L12.7 18.1 M19.6 18.1 H22.7" fill="none" stroke="var(--well)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
-                </span>
-                <div>
-                    <div class="logo-name">meowmd</div>
-                </div>
-                <button class="sidebar-collapse" id="sidebarToggle" type="button" aria-controls="sidebar"
-                    aria-expanded="true" aria-label="hide contents">
-                    <svg aria-hidden="true"><use href="#i-chevron-left"/></svg>
+        <div class="tabs-boxed-wrap" aria-label="view mode">
+            <button class="tab-box" type="button" data-mode="markdown"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>markdown</button>
+            <button class="tab-box active" type="button" data-mode="split"><svg class="icon" aria-hidden="true"><use href="#i-columns"/></svg>split</button>
+            <button class="tab-box" type="button" data-mode="preview"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>preview</button>
+        </div>
+        <div class="toolbar toolbar-center">
+            <button class="btn btn-icon theme-eye" data-theme-toggle aria-label="switch to light theme"></button>
+            <!-- PLACEHOLDER(copy) -->
+            <button class="btn btn-icon" id="fileToggle" aria-label="document tools" aria-controls="fileTools" aria-expanded="false" aria-haspopup="true">
+                <svg aria-hidden="true"><use href="#i-more"/></svg>
+            </button>
+            <div class="popover" id="fileTools" hidden></div>
+            <div class="file-tools">
+                <button class="btn btn-icon" id="copyMdBtn" type="button" aria-label="copy markdown">
+                    <svg aria-hidden="true"><use href="#i-copy"/></svg>
                 </button>
+                <button class="btn btn-icon" id="downloadMdBtn" type="button" aria-label="download markdown as .md">
+                    <svg aria-hidden="true"><use href="#i-download"/></svg>
+                </button>
+                <a class="btn btn-icon" href="https://github.com/uwuclxdy/meowmd" target="_blank" rel="noopener noreferrer" aria-label="view source on github">
+                    <svg aria-hidden="true"><use href="#i-external"/></svg>
+                </a>
             </div>
-            <div class="sidebar-nav">
-                <div class="nav-group">
-                    <div class="nav-group-label">contents</div>
-                    <div id="tocContent">
-                        <p class="toc-empty">start typing to see headings...</p>
+        </div>
+    </header>
+    <main class="editor-area" id="mainCol" tabindex="-1">
+        <div class="editor-shell" id="editorContainer" data-mode="split">
+            <section class="card input-pane" id="inputPane" aria-label="markdown editor">
+                <div class="editor-highlight-wrap">
+                    <pre class="editor-highlight" id="editorHighlight" aria-hidden="true"><code class="language-markdown" id="editorHighlightCode"></code></pre>
+                    <textarea id="markdownInput" class="markdown-input" aria-label="markdown document" spellcheck="false" placeholder="# markdown goes here~"></textarea>
+                </div>
+                <div class="pane-head">
+                    <span class="word-count num" id="wordCount"></span>
+                    <button class="btn btn-icon btn-sm" id="scrollSyncBtn" type="button" aria-pressed="false" aria-label="sync editor and preview scroll">
+                        <svg aria-hidden="true"><use href="#i-refresh"/></svg>
+                    </button>
+                </div>
+            </section>
+            <div class="resizer" id="resizer" role="separator" aria-orientation="vertical" aria-controls="inputPane" aria-valuemin="20" aria-valuemax="80" aria-valuenow="50" aria-label="resize panes" tabindex="0"></div>
+            <section class="card preview-pane" id="previewPane" aria-label="preview">
+                <div class="preview-content" id="previewContent" role="region" aria-label="preview" tabindex="0">
+                    <div class="prose" id="previewBody"></div>
+                    <div class="empty-state" id="emptyPreview" hidden>
+                        <img src="favicon.svg" alt="" width="64" height="64">
+                        <p>just start typing :3</p>
+                        <button class="btn btn-fill" id="startWriting">markdown</button>
                     </div>
                 </div>
-            </div>
-            <div class="sidebar-user">
-                <button class="btn btn-icon btn-sm" data-theme-toggle aria-pressed="false" aria-label="switch to light theme">
-                    <svg class="icon-sun" aria-hidden="true"><use href="#i-sun"/></svg>
-                    <svg class="icon-moon" aria-hidden="true"><use href="#i-moon"/></svg>
-                </button>
-                <span class="sidebar-user-name">theme</span>
-            </div>
-        </nav>
-
-        <div class="main-col">
-            <header class="app-bar">
-                <div class="tabs-boxed-wrap" role="group" aria-label="view mode">
-                    <button class="tab-box active" type="button" data-mode="split" aria-pressed="true">split</button>
-                    <button class="tab-box" type="button" data-mode="markdown" aria-pressed="false">markdown</button>
-                    <button class="tab-box" type="button" data-mode="preview" aria-pressed="false">preview</button>
-                </div>
-                <div class="app-bar-title">
-                    <input type="text" id="titleInput" class="input title-input" placeholder="untitled"
-                        aria-label="document title" spellcheck="false" autocomplete="off">
-                </div>
-                <div class="app-bar-actions">
-                    <button class="btn btn-icon" id="copyMdBtn" type="button" aria-label="copy markdown">
-                        <svg aria-hidden="true"><use href="#i-copy"/></svg>
-                    </button>
-                    <button class="btn btn-icon" id="downloadMdBtn" type="button" aria-label="download markdown as .md">
-                        <svg aria-hidden="true"><use href="#i-download"/></svg>
-                    </button>
-                    <a class="btn btn-icon" href="https://github.com/uwuclxdy/meowmd" target="_blank" rel="noopener noreferrer"
-                        aria-label="view source on github">
-                        <svg aria-hidden="true"><use href="#i-external"/></svg>
-                    </a>
-                </div>
-            </header>
-            <main class="editor-area" id="mainCol" tabindex="-1">
-                <div class="card editor-shell" id="editorContainer" data-mode="split">
-                    <section class="input-pane" id="inputPane" aria-label="markdown editor">
-                        <div class="pane-head">
-                            <span class="label">markdown</span>
-                            <span class="word-count num" id="wordCount"></span>
-                        </div>
-                        <div class="editor-highlight-wrap">
-                            <pre class="editor-highlight" id="editorHighlight" aria-hidden="true"><code class="language-markdown" id="editorHighlightCode"></code></pre>
-                            <textarea id="markdownInput" class="markdown-input no-scroll-fade" data-scroll-fade aria-label="markdown document" spellcheck="false" placeholder="# markdown goes here~
-
-## some stuff you can do
-- **bold** and *italic* text
-- [links](https://example.com)
-- `code` and blocks
-- > quotes, tables, lists
-
-just start typing :3"></textarea>
-                        </div>
-                    </section>
-                    <div class="resizer" id="resizer" role="separator" aria-orientation="vertical"
-                        aria-label="resize panes" tabindex="0"></div>
-                    <section class="preview-pane" id="previewPane">
-                        <div class="pane-head">
-                            <span class="label">preview</span>
-                            <div class="pane-head-actions">
-                                <button class="btn btn-icon btn-sm" id="scrollSyncBtn" type="button" aria-pressed="false"
-                                    aria-label="sync editor and preview scroll">
-                                    <svg aria-hidden="true"><use href="#i-refresh"/></svg>
-                                </button>
-                            </div>
-                        </div>
-                        <div class="preview-content" id="previewContent" role="region" aria-label="preview" tabindex="0"
-                            data-scroll-fade>
-                            <div class="prose" id="previewBody"></div>
-                        </div>
-                    </section>
-                </div>
-            </main>
+            </section>
         </div>
-    </div>
+    </main>
 
     <button class="btn btn-icon scroll-to-top" id="scrollToTop" type="button" aria-label="back to top">
         <svg aria-hidden="true"><use href="#i-chevron-up"/></svg>

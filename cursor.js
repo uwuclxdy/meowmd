@@ -1,10 +1,12 @@
 /* ambient layer, cursor v3: the jelly mark lit up with speed, its tube trail in
    the comet blue, leaving the mark 4px narrower than it is across the motion and stopping
-   2px short of its keyline, the parting dot grid, droplets and click. Desktop fine-pointer
-   only, silent under `prefers-reduced-motion`. Rules, mechanisms and anti-patterns: cursor.md.
+   2px short of its keyline, its droplets and its click. Desktop fine-pointer
+   only, silent under `prefers-reduced-motion`.
    Load as `<script type="module" src="cursor.js"></script>` after cursor.css. */
 
-import { SEMANTIC_POINTER, SEMANTIC_BLOCKED, collectCursorSelectors } from './cursor-rules.js';
+import * as cursorRules from './cursor-rules.js';
+
+const { SEMANTIC_POINTER, SEMANTIC_BLOCKED } = cursorRules;
 
 const reducedQuery = matchMedia('(prefers-reduced-motion: reduce)');
 // the gate is the media query outside which the sheet hides #cursor and stops hiding the
@@ -15,7 +17,7 @@ const reducedQuery = matchMedia('(prefers-reduced-motion: reduce)');
 // reduced motion never builds it)
 const fineQuery = matchMedia('(pointer: fine) and (hover: hover)');
 // a list that carries a `change` listener is never read: in Chrome a `.matches` read can eat
-// the list's next change event (cursor.md, the anti-patterns), so the gate reads through
+// the list's next change event, so the gate reads through
 // lists of its own that nothing listens on
 const reducedNow = matchMedia(reducedQuery.media), fineNow = matchMedia(fineQuery.media);
 const motionAllowed = () => fineNow.matches && !reducedNow.matches;
@@ -25,20 +27,33 @@ const onGateChange = fn => {
 };
 const root = document.documentElement;
 
-/* Tokens resolve through a 1x1 canvas: getComputedStyle serializes oklch back
-   as oklch, while fillStyle takes any colour the engine knows. A value
-   fillStyle rejects leaves the previous one standing, hence the sentinel. */
-const swatch = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
-const resolveColour = (prop, fallback) => {
-  const css = getComputedStyle(root).getPropertyValue(prop).trim();
-  if (!css) return fallback;
-  swatch.fillStyle = '#000000';
-  swatch.fillStyle = css;
-  if (swatch.fillStyle === '#000000' && css !== '#000000') return fallback;
-  swatch.clearRect(0, 0, 1, 1);
-  swatch.fillRect(0, 0, 1, 1);
-  const d = swatch.getImageData(0, 0, 1, 1).data;
-  return [d[0], d[1], d[2]];
+/* Tokens resolve through one small canvas: getComputedStyle serializes oklch
+   back as oklch, while fillStyle takes any colour the engine knows. A value
+   fillStyle rejects leaves the previous one standing, hence the sentinel.
+   All tokens are read in one style pass and one canvas readback, rather than
+   one of each per token at boot. */
+const swatchCanvas = document.createElement('canvas');
+swatchCanvas.width = 12;
+swatchCanvas.height = 1;
+const swatch = swatchCanvas.getContext('2d', { willReadFrequently: true });
+const resolveColours = props => {
+  const style = getComputedStyle(root);
+  const out = new Array(props.length).fill(null);
+  let any = false;
+  for (let i = 0; i < props.length; i++) {
+    const css = style.getPropertyValue(props[i]).trim();
+    if (!css) continue;
+    swatch.fillStyle = '#000000';
+    swatch.fillStyle = css;
+    if (swatch.fillStyle === '#000000' && css !== '#000000') continue;
+    swatch.clearRect(i, 0, 1, 1);
+    swatch.fillRect(i, 0, 1, 1);
+    out[i] = i;
+    any = true;
+  }
+  if (!any) return out;
+  const d = swatch.getImageData(0, 0, props.length, 1).data;
+  return out.map((v, i) => v === null ? null : [d[i * 4], d[i * 4 + 1], d[i * 4 + 2]]);
 };
 const onThemeChange = fn => new MutationObserver(fn).observe(root, { attributeFilter: ['data-theme'] });
 
@@ -59,205 +74,6 @@ const springMatrix = (omega, zeta, dt) => {
 // this far back at most; an older one is played from this far back
 const MAX_LATE_MS = 64;
 
-// ---- the dot grid: a still texture, a spotlight at the pointer, and a wake ----
-// the grid's move handler, built only when motion is allowed at boot. It rides the one
-// module-level pointermove listener that also looks for a late sheet, so a boot during a move
-// still pushes the grid on that move
-let gridTrack = null;
-const bootGrid = () => {
-  let canvas = document.getElementById('bg-dots');
-  if (!canvas) {
-    canvas = document.createElement('canvas');
-    canvas.id = 'bg-dots';
-    canvas.setAttribute('aria-hidden', 'true');
-    document.body.prepend(canvas);
-  }
-  const ctx = canvas.getContext('2d');
-  const gap = 40, R = 150;
-  // `fromX`/`fromY`: where the next push measures from; `slack`: the speed cap's unspent allowance
-  const mouse = { x: 0, y: 0, t: 0, active: false, fromX: 0, fromY: 0, slack: 0 };
-  let w, h, dots = [], cols = 0, rows = 0, originX = 0, originY = 0;
-  let scheduled = false, flowing = false, lastFrame = 0;
-  let base = [54, 56, 71], lit = [104, 187, 239];
-  // the lift keeps its peak whatever the floor, so a raised --dot-rest shortens
-  // the spotlight's travel instead of pushing it past the top of the ramp
-  const REST = 0.24, PEAK = 0.80;
-  let rest = REST;
-  const readTokens = () => {
-    base = resolveColour('--line', base);
-    lit = resolveColour('--accent', lit);
-    const raw = parseFloat(getComputedStyle(root).getPropertyValue('--dot-rest'));
-    rest = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), PEAK) : REST;
-  };
-  root.style.setProperty('--dot-gap', gap + 'px');
-
-  /* THE WAKE. A moving pointer pushes every dot inside WAKE_R away from itself, by the
-     distance it moved since its last move (speed times the interval, so a stroke's whole
-     push follows its length rather than the event rate), and each dot rides a damped spring
-     back to its home: omega 0.02 rad/ms at zeta 0.5. A dot that settles is snapped to zero,
-     so the resting frame is byte-identical to the one before the wake. A parted dot also
-     lights up by how far it sits from home, so the wake glows while it swings back. */
-  const WAKE_R = 110, WAKE_K = 0.012, WAKE_MAX = 14, OMEGA = 0.02, ZETA = 0.5, WAKE_SPEED = 3;
-  const EPS = 0.02;
-  // the dots play this long at most past the last frame or move: a quiet stall is skipped, and a
-  // stall the pointer moves through plays its real time
-  const MAX_FLOW_MS = 50;
-  // the speed cap is an allowance of WAKE_SPEED per ms that carries this much of it unspent, so
-  // stamps rounded to whole ms, which can put two samples' travel in one interval, push in full
-  const WAKE_SLACK_MS = 1;
-
-  const build = () => {
-    const dpr = Math.min(devicePixelRatio || 1, 2);
-    w = innerWidth; h = innerHeight;
-    canvas.width = w * dpr; canvas.height = h * dpr;
-    canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    dots = [];
-    cols = Math.ceil(w / gap) + 1; rows = Math.ceil(h / gap) + 1;
-    originX = (w - (cols - 1) * gap) / 2; originY = (h - (rows - 1) * gap) / 2;
-    for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
-      dots.push({ bx: originX + x * gap, by: originY + y * gap, ox: 0, oy: 0, vx: 0, vy: 0, pushed: false });
-    }
-  };
-  const draw = () => {
-    ctx.clearRect(0, 0, w, h);
-    const on = motionAllowed() && mouse.active;
-    const shx = on ? (mouse.x - w / 2) / w * 10 : 0, shy = on ? (mouse.y - h / 2) / h * 10 : 0;
-    for (const d of dots) {
-      const px = d.bx + d.ox + shx, py = d.by + d.oy + shy;
-      let f = 0;
-      if (on) {
-        const dist = Math.hypot(px - mouse.x, py - mouse.y);
-        if (dist < R) f = (1 - dist / R) ** 2;
-      }
-      if (d.ox || d.oy) f = Math.max(f, Math.min(1, Math.hypot(d.ox, d.oy) / WAKE_MAX) * 0.7);
-      const a = rest + f * (PEAK - rest), r = 1.15 + f * 1.45;
-      const c = f ? base.map((b, i) => Math.round(b + (lit[i] - b) * f)) : base;
-      ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(${c[0]},${c[1]},${c[2]},${a})`; ctx.fill();
-    }
-  };
-  const schedule = () => { if (!scheduled && !flowing) { scheduled = true; requestAnimationFrame(() => { scheduled = false; draw(); }); } };
-
-  const resting = d => !d.ox && !d.oy && !d.vx && !d.vy;
-  const stepDot = (d, k) => {
-    const { ox, oy, vx, vy } = d;
-    d.ox = k.xx * ox + k.xv * vx; d.vx = k.vx * ox + k.vv * vx;
-    d.oy = k.xx * oy + k.xv * vy; d.vy = k.vx * oy + k.vv * vy;
-    // the cap is a wall: a dot that reaches it stops there with its outward speed gone, so
-    // a scribble held in one place cannot fling it further
-    const off = Math.hypot(d.ox, d.oy);
-    if (off > WAKE_MAX) {
-      const outward = (d.vx * d.ox + d.vy * d.oy) / off;
-      if (outward > 0) { d.vx -= outward * d.ox / off; d.vy -= outward * d.oy / off; }
-      d.ox *= WAKE_MAX / off; d.oy *= WAKE_MAX / off;
-    }
-  };
-
-  // the instant the dots' clock stops at until the next frame or move
-  const flowsUntil = () => Math.max(lastFrame, mouse.t) + MAX_FLOW_MS;
-
-  // the spring loop runs only while a dot is off its home, and parks on the resting frame.
-  // `lastFrame` is the instant the dots stand at: the push that woke the loop, then each
-  // frame, or a move landing more than MAX_FLOW_MS past it (catchUp). A frame stamped before
-  // that push (an input landing after the vsync it is dispatched in) steps nothing.
-  const flow = now => {
-    const dt = Math.max(0, Math.min(now, flowsUntil()) - lastFrame);
-    lastFrame = Math.max(lastFrame, now);
-    const k = springMatrix(OMEGA, ZETA, dt);
-    let moving = false;
-    for (const d of dots) {
-      if (resting(d)) continue;
-      stepDot(d, k);
-      // a dot pushed since the last frame is never snapped on it: a weak push at the wake's
-      // edge adds up with the next one at every refresh rate, not only where frames are rare
-      if (!d.pushed && Math.abs(d.ox) < EPS && Math.abs(d.oy) < EPS && Math.abs(d.vx) < EPS / 16 && Math.abs(d.vy) < EPS / 16) {
-        d.ox = d.oy = d.vx = d.vy = 0;
-      } else moving = true;
-      d.pushed = false;
-    }
-    draw();
-    if (moving) requestAnimationFrame(flow);
-    else flowing = false;
-  };
-  // a move landing more than MAX_FLOW_MS after the instant the dots stand at first brings them
-  // to it on their own clock, skipping the stall between as a frame would, so a push is never
-  // folded back more than MAX_FLOW_MS nor across a stall the clock skipped
-  const catchUp = at => {
-    if (!flowing || at - lastFrame <= MAX_FLOW_MS) return;
-    const k = springMatrix(OMEGA, ZETA, Math.min(at, flowsUntil()) - lastFrame);
-    for (const d of dots) if (!resting(d)) stepDot(d, k);
-    lastFrame = at;
-  };
-  const part = (x, y, travel, at) => {
-    // the dots are drawn under the parallax shift, so the wake is centred where they paint
-    x -= (mouse.x - w / 2) / w * 10; y -= (mouse.y - h / 2) / h * 10;
-    const push = travel * WAKE_K;
-    // only the grid cells the wake can reach are visited: the pitch is regular, so the
-    // index window is arithmetic, and a parted dot sits at most WAKE_MAX from its cell
-    const reach = WAKE_R + WAKE_MAX;
-    const x0 = Math.max(0, Math.floor((x - reach - originX) / gap)), x1 = Math.min(cols - 1, Math.ceil((x + reach - originX) / gap));
-    const y0 = Math.max(0, Math.floor((y - reach - originY) / gap)), y1 = Math.min(rows - 1, Math.ceil((y + reach - originY) / gap));
-    // a push wakes the loop at its own instant; one landing while the loop runs meets each
-    // dot where it stands at `at`, and is folded by the spring's own motion to the instant
-    // the dots stand at, back to it, or forward from a stamp up to MAX_LATE_MS before it, so
-    // the dots move from `at` on as if the push had landed then
-    if (!flowing) { flowing = true; lastFrame = at; requestAnimationFrame(flow); }
-    const since = Math.max(at - lastFrame, -MAX_LATE_MS);
-    const ahead = springMatrix(OMEGA, ZETA, since), back = springMatrix(OMEGA, ZETA, -since);
-    for (let row = y0; row <= y1; row++) for (let col = x0; col <= x1; col++) {
-      const d = dots[row * cols + col];
-      const dx = d.bx + ahead.xx * d.ox + ahead.xv * d.vx - x, dy = d.by + ahead.xx * d.oy + ahead.xv * d.vy - y;
-      const dist = Math.hypot(dx, dy);
-      if (dist >= WAKE_R || dist < 0.5) continue;
-      const f = (1 - dist / WAKE_R) ** 2 * push;
-      const kx = dx / dist * f, ky = dy / dist * f;
-      d.ox += back.xv * kx; d.vx += back.vv * kx;
-      d.oy += back.xv * ky; d.vy += back.vv * ky;
-      d.pushed = true;
-    }
-  };
-
-  readTokens(); build(); draw();
-  if (motionAllowed()) {
-    gridTrack = e => {
-      if (!motionAllowed()) return;
-      // one push per move the pointer made, coalesced into this event or not, each at the
-      // move's own instant held inside [the last move's, now], so the pushes are the same
-      // however the browser batches the moves into dispatches
-      const batch = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
-      for (const c of batch.length ? batch : [e]) {
-        const at = Math.min(Math.max(c.timeStamp, mouse.t), performance.now());
-        catchUp(at);
-        // a gap past 80ms is a new stroke, never a 1000px jump to push with
-        const stroke = mouse.active && mouse.t && at - mouse.t <= 80;
-        // a sample sharing the instant of the one before it moves the pointer and pushes
-        // nothing: the next later one pushes for both, so no travel is lost to stamps in whole ms
-        if (stroke && at === mouse.t) { mouse.x = c.clientX; mouse.y = c.clientY; continue; }
-        if (stroke) {
-          // the speed cap as a distance, so it binds the same at every event rate
-          const allowance = mouse.slack + WAKE_SPEED * (at - mouse.t);
-          const travel = Math.min(Math.hypot(c.clientX - mouse.fromX, c.clientY - mouse.fromY), allowance);
-          mouse.slack = Math.min(allowance - travel, WAKE_SPEED * WAKE_SLACK_MS);
-          part(c.clientX, c.clientY, travel, at);
-        } else mouse.slack = 0;
-        mouse.x = mouse.fromX = c.clientX; mouse.y = mouse.fromY = c.clientY; mouse.t = at; mouse.active = true;
-      }
-      schedule();
-    };
-    root.addEventListener('mouseleave', () => { mouse.active = false; schedule(); });
-    // a gate closing mid-session puts every dot home now, not after its swing
-    onGateChange(() => {
-      if (motionAllowed()) return;
-      for (const d of dots) d.ox = d.oy = d.vx = d.vy = 0;
-      mouse.active = false;
-      schedule();
-    });
-  }
-  addEventListener('resize', () => { build(); draw(); });
-  onThemeChange(() => { readTokens(); schedule(); });
-};
-
 // ---- the jelly drop (replaces the native cursor) ----
 const bootMark = () => {
   const host = document.createElement('div');
@@ -265,6 +81,9 @@ const bootMark = () => {
   host.setAttribute('aria-hidden', 'true');
   const canvas = document.createElement('canvas');
   canvas.id = 'cursor-paint';
+  canvas.width = 0; canvas.height = 0;
+  canvas.style.width = '0px'; canvas.style.height = '0px';
+  canvas.style.display = 'none';
   host.append(canvas);
   document.body.appendChild(host);
   const ctx = canvas.getContext('2d');
@@ -283,7 +102,7 @@ const bootMark = () => {
     hover: token('--cursor-size-hover', 24),
     press: token('--cursor-size-press', 19),
     pressIdle: token('--cursor-size-press-idle', 14),
-    blocked: token('--cursor-size-blocked', 24),
+    blocked: token('--cursor-size-blocked', 16),
   };
   const RIPPLE_MS = token('--dur-far', 260);
   const RIPPLE_R0 = 10, RIPPLE_R1 = 36;   // a 20px ring opening to 72px
@@ -399,6 +218,11 @@ const bootMark = () => {
   const SPRAY_MIN = 2.5, SPRAY_EASE = 1, SPRAY_FULL = 4, SPRAY_RATE = 0.08, SPRAY_CAP = 96, ORANGE_MAX = 0.5;
 
   let dpr = 1;
+  let sized = false, coloursRead = false;
+  // the canvas covers only this frame's paint box, in device pixels, and sits over it:
+  // the whole-viewport canvas was blended whole on every frame whatever the dirty rect
+  let boxX = -1, boxY = -1, boxW = -1, boxH = -1;
+  let needBox = null, dirtyBox = null;   // canvas-local device px: this frame's paint box and the last one's
   let ink = [98, 186, 241], litInk = [190, 225, 250], keyline = [43, 45, 60], refuse = [233, 120, 130];
   let spray = [190, 225, 250], sprayHot = [240, 170, 120], rippleInk = [160, 215, 250];
   let sprite = null;
@@ -425,38 +249,53 @@ const bootMark = () => {
     return s;
   };
   const readColours = () => {
-    ink = resolveColour('--cursor-ink', ink);
-    litInk = resolveColour('--cursor-lit', litInk);
-    keyline = resolveColour('--cursor-keyline', keyline);
-    refuse = resolveColour('--cursor-refuse', refuse);
-    spray = resolveColour('--cursor-spray', spray);
-    sprayHot = resolveColour('--cursor-spray-hot', sprayHot);
-    rippleInk = resolveColour('--cursor-ripple', rippleInk);
-    sprite = buildSprite(resolveColour('--cursor-trail-core', ink), resolveColour('--cursor-trail-edge', ink));
+    coloursRead = true;
+    const [inkC, litC, keyC, refuseC, sprayC, sprayHotC, rippleC, coreC, edgeC] = resolveColours([
+      '--cursor-ink',
+      '--cursor-lit',
+      '--cursor-keyline',
+      '--cursor-refuse',
+      '--cursor-spray',
+      '--cursor-spray-hot',
+      '--cursor-ripple',
+      '--cursor-trail-core',
+      '--cursor-trail-edge',
+    ]);
+    ink = inkC || ink;
+    litInk = litC || litInk;
+    keyline = keyC || keyline;
+    refuse = refuseC || refuse;
+    spray = sprayC || spray;
+    sprayHot = sprayHotC || sprayHot;
+    rippleInk = rippleC || rippleInk;
+    sprite = buildSprite(coreC || ink, edgeC || ink);
     toneRest = Math.min(0.02, 0.5 / Math.max(1, ...ink.map((c, i) => Math.abs(litInk[i] - c))));
   };
   const sizeCanvas = () => {
     dpr = Math.min(devicePixelRatio || 1, 2);
-    canvas.width = Math.round(innerWidth * dpr);
-    canvas.height = Math.round(innerHeight * dpr);
-    canvas.style.width = innerWidth + 'px';
-    canvas.style.height = innerHeight + 'px';
-    dirty = null;
-    request();
+    boxX = boxY = boxW = boxH = -1;   // the next frame places and sizes the canvas again
+    sized = true;
   };
   // a window dragged to another monitor changes the ratio with no resize event
   const watchRatio = () => {
-    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { sizeCanvas(); watchRatio(); }, { once: true });
+    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { sizeCanvas(); watchRatio(); request(); }, { once: true });
   };
 
   // ---- state ----
   const usable = list => list.filter(sel => {
     try { host.matches(sel); return true; } catch { return false; }
   }).join(', ');
-  const found = collectCursorSelectors(document.styleSheets);
-  const hitPointer = usable([...found.pointer, SEMANTIC_POINTER]);
-  const hitInert = usable(found.inert);
-  const hitBlocked = usable([...found.blocked, SEMANTIC_BLOCKED]);
+  let hitPointer = SEMANTIC_POINTER;
+  let hitInert = '';
+  let hitBlocked = SEMANTIC_BLOCKED;
+  const settledRules = found => {
+    hitPointer = usable([...found.pointer, SEMANTIC_POINTER]);
+    hitInert = usable(found.inert);
+    hitBlocked = usable([...found.blocked, SEMANTIC_BLOCKED]);
+    // a move that landed before the sweep finished was read against the
+    // semantic baseline alone: re-derive the state under the resting pointer
+    if (placed && !left) queueApply(null);
+  };
 
   /* A field is its resolved type, asked of an input only: `el.type` answers
      `text` for a missing or unknown attribute, which is what renders, while
@@ -486,7 +325,13 @@ const bootMark = () => {
     if (isField(el)) return true;
     // CodeMirror-style editors hide glyphs behind pointer-events:none spans
     if (el.closest('[contenteditable="true"]')) return true;
-    const line = parseFloat(getComputedStyle(el).lineHeight);
+    // The caret promises a selection, so a page that declares its own text
+    // unselectable takes it away. The computed value is inherited: a mark inside a
+    // `user-select: none` group answers `none` on the hit element itself, and a
+    // descendant that re-enables selection keeps its glyphs' caret.
+    const style = getComputedStyle(el);
+    if ((style.userSelect || style.webkitUserSelect) === 'none') return false;
+    const line = parseFloat(style.lineHeight);
     let above = -Infinity, below = Infinity;
     walkRoot = el;
     walker.currentNode = el;
@@ -520,7 +365,7 @@ const bootMark = () => {
   let state = '', caretSource = null, caretH = 20;
   let placed = false, proven = false, detached = false, bailed = false, gated = false;
   let pressedState = null, rootRetries = 0;
-  let frame = 0, applyQueued = false, queuedTarget = null, dirty = null;
+  let frame = 0, applyQueued = false, queuedTarget = null;
   // `last` is the instant the motion stands at, `frameAt` that of the last frame or wake. A
   // parked loop requests no frames and keeps the goal its springs were heading for: a hidden
   // mark parks with them still moving
@@ -574,6 +419,15 @@ const bootMark = () => {
   let headX = 1, headY = 0;              // the last direction the head travelled
   let left = false;                      // the pointer left the window: the next move starts a new stroke
   let lastEvent = null, sprayDebt = 0, hotDebt = 0, lastSpeed = 0;
+
+  // A browser cache can serve another version's cursor-rules.js beside this
+  // file: the old module has no chunked walk, so sweep it in one go instead of
+  // failing to link on a missing export.
+  if (typeof cursorRules.collectCursorSelectorsChunked === 'function') {
+    cursorRules.collectCursorSelectorsChunked(document.styleSheets, settledRules);
+  } else {
+    settledRules(cursorRules.collectCursorSelectors(document.styleSheets));
+  }
 
   // k: a springMatrix over the step
   const step = (s, target, k) => {
@@ -1062,9 +916,9 @@ const bootMark = () => {
     return [a * c * c + b * s * s, (a - b) * c * s, a * s * s + b * c * c];
   }
   const shapeRoundness = () => Math.min(hw.x, hh.x) / Math.max(hw.x, hh.x, 1e-3);
-  // the jelly's matrix, centred on the pointer, in device pixels
+  // the jelly's matrix, centred on the pointer, in device pixels, inside the frame's box
   function jellyMatrix(x, y, T) {
-    return [T[0] * dpr, T[1] * dpr, T[1] * dpr, T[2] * dpr, x * dpr, y * dpr];
+    return [T[0] * dpr, T[1] * dpr, T[1] * dpr, T[2] * dpr, x * dpr - boxX, y * dpr - boxY];
   }
   const shape = (w, h, inset) => {
     const iw = Math.max(0, w - inset), ih = Math.max(0, h - inset);
@@ -1189,7 +1043,7 @@ const bootMark = () => {
   // tapering to a point at the run's old end, and a run begun after a stop grows from
   // nothing like a stroke from rest: a full-radius disc a pixel past the hole's edge is
   // a crescent hugging the ring. It reports whether any stamp could set a pixel.
-  function drawTrail(count, edge, win, front, box) {
+  function drawTrail(count, edge, win, front) {
     let carry = 0, drawn = false;
     const life = Math.max(1, win - front.age0);
     const frontP = Math.max(0, 1 - (front.age - front.age0) / life);
@@ -1212,8 +1066,7 @@ const bootMark = () => {
           const A = (gridPeak[j] + (gridPeak[j + 1] - gridPeak[j]) * u) * Math.pow(p, 0.9);
           ctx.globalAlpha = shown * (1 - Math.pow(1 - A, 1 / overlap));
           const x = ax + (bx - ax) * u, y = ay + (by - ay) * u;
-          ctx.drawImage(sprite, (x - r) * dpr, (y - r) * dpr, 2 * r * dpr, 2 * r * dpr);
-          box.b = grow(box.b, x, y, r + 1);
+          ctx.drawImage(sprite, (x - r) * dpr - boxX, (y - r) * dpr - boxY, 2 * r * dpr, 2 * r * dpr);
           if (ctx.globalAlpha >= PIXEL_ALPHA) drawn = true;
         }
         at += spacing;
@@ -1231,7 +1084,7 @@ const bootMark = () => {
     ctx.globalCompositeOperation = 'destination-out';
     ctx.setTransform(...jellyMatrix(x, y, T));
     shape(hw.x, hh.x, 0);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(dpr, 0, 0, dpr, -boxX, -boxY);
     ctx.fill();
     ctx.lineWidth = 2 * HOLE_PX;
     ctx.stroke();
@@ -1244,7 +1097,7 @@ const bootMark = () => {
     bloom.style.opacity = tone < 0.02 ? '0' : (GLOW_PEAK * tone * shown).toFixed(4);
   }
 
-  function drawMark(x, y, T, box) {
+  function drawMark(x, y, T) {
     const w = hw.x, h = hh.x;
     const M = jellyMatrix(x, y, T);
     const refusal = Math.min(1, Math.max(0, red.x));
@@ -1252,7 +1105,7 @@ const bootMark = () => {
     // under the pointer sits under the same 12% or 26% of --accent at every speed
     const colour = rgb(mix(mix(ink, litInk, tone), refuse, refusal));
     const fillColour = rgb(mix(ink, refuse, refusal));
-    const unit = () => ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const unit = () => ctx.setTransform(dpr, 0, 0, dpr, -boxX, -boxY);
     // strokes are laid under the unit transform, so the line keeps its width
     // however far the path is stretched
     // the ink path is inset before the stretch, so across a full stretch its
@@ -1297,13 +1150,11 @@ const bootMark = () => {
       ctx.fillStyle = colour; ctx.fill();
     }
     ctx.globalAlpha = 1;
-    const extent = Math.max(w, h) * (1 + JELLY_MAX) + 3;
-    box.b = grow(box.b, x, y, extent);
   }
 
   // the click: one 1px ring leaving the release point on --ease-out, its page
   // keyline outside it, opening from 20px to 72px as it fades
-  function drawRipples(now, box) {
+  function drawRipples(now) {
     for (let i = ripples.length - 1; i >= 0; i--) {
       const rp = ripples[i];
       const u = (now - rp.t0) / RIPPLE_MS;
@@ -1316,7 +1167,6 @@ const bootMark = () => {
       ctx.strokeStyle = rgb(keyline); ctx.stroke();
       ctx.beginPath(); ctx.arc(rp.x, rp.y, r, 0, TAU);
       ctx.strokeStyle = rgb(rippleInk); ctx.stroke();
-      box.b = grow(box.b, rp.x, rp.y, r + 3);
     }
     ctx.globalAlpha = 1;
   }
@@ -1335,21 +1185,25 @@ const bootMark = () => {
   const dropExpired = now => {
     for (let i = drops.length - 1; i >= 0; i--) if ((now - drops[i].born) / drops[i].life >= 1) drops.splice(i, 1);
   };
-  function drawDrops(now, box) {
+  // moves every live droplet to `now` and drops the expired ones, before the frame's box is read
+  function advanceDrops(now) {
     dropExpired(now);
+    for (const d of drops) {
+      fly(d, Math.min(MAX_STEP_S * 1000, now - d.at));
+      d.at = now;
+    }
+  }
+  function drawDrops(now) {
     ctx.strokeStyle = rgb(keyline);
     ctx.lineWidth = 1;
     for (let i = drops.length - 1; i >= 0; i--) {
       const d = drops[i];
       const u = (now - d.born) / d.life;
-      fly(d, Math.min(MAX_STEP_S * 1000, now - d.at));
-      d.at = now;
       ctx.globalAlpha = (1 - u) * (1 - u);
       ctx.fillStyle = rgb(d.hot ? sprayHot : spray);
       ctx.beginPath(); ctx.arc(d.x, d.y, d.r * (1 - u * 0.5), 0, TAU);
       ctx.fill();
       ctx.stroke();
-      box.b = grow(box.b, d.x, d.y, d.r + 2);
     }
     ctx.globalAlpha = 1;
   }
@@ -1413,7 +1267,11 @@ const bootMark = () => {
   // standing down for a finger or a closed gate is temporary, a thrown error is not. Arming
   // restores `cursor-v3` too, in case a page script rewrote <html>'s class since boot
   const arm = () => { if (!bailed && !gated) root.classList.add('cursor-v3', 'custom-cursor'); };
-  addEventListener('error', () => { bailed = true; root.classList.remove('custom-cursor'); });
+  addEventListener('error', e => {
+    // the engine reports a ResizeObserver loop as an error event with no thrown error: keep the ring
+    if (e.error == null && e.message?.startsWith('ResizeObserver loop')) return;
+    bailed = true; root.classList.remove('custom-cursor');
+  });
   onGateChange(e => {
     gated = !motionAllowed();
     if (!gated) return;
@@ -1426,8 +1284,10 @@ const bootMark = () => {
     lastEvent = null;
   });
 
-  // a frame wanted with no input behind it (a resize, a theme, a retry)
+  // a frame wanted with no input behind it (a resize, a theme, a retry), never while the gate
+  // is closed: the mark is hidden then, and the move that re-arms it after a flip repaints
   function request() {
+    if (!motionAllowed()) return;
     if (parked) reach(performance.now());
     if (!frame) frame = requestAnimationFrame(tick);
   }
@@ -1548,6 +1408,80 @@ const bootMark = () => {
       .every(Boolean);
   }
 
+  // the area this frame can paint in, CSS px: the tube's stamps over the grid, the hole cut
+  // around the mark, the mark itself, and every live droplet and ripple
+  function frameBox(now, count, x, y) {
+    let b = null;
+    if (shown > 0) {
+      if (count && sprite) {
+        let rMax = 0;
+        for (let j = 0; j < count; j++) if (gridAcross[j] > rMax) rMax = gridAcross[j];
+        rMax += 1;
+        for (let j = 0; j <= count; j++) b = grow(b, gridX[j], gridY[j], rMax);
+      }
+      b = grow(b, x, y, Math.max(hw.x, hh.x) * (1 + JELLY_MAX) + HOLE_PX + 3);
+    }
+    for (const d of drops) b = grow(b, d.x, d.y, d.r + 2);
+    for (const rp of ripples) {
+      if ((now - rp.t0) / RIPPLE_MS < 1) b = grow(b, rp.x, rp.y, RIPPLE_R1 + 3);
+    }
+    return b;
+  }
+
+  // places and sizes the canvas over this frame's box in whole device pixels, so every
+  // drawn pixel lands where it did on the window-sized canvas. The backing store keeps a
+  // little slack so a moving stroke does not resize it every frame (a resize clears it and
+  // reallocates its texture); a move only translates the layer, and an empty box hides the
+  // canvas entirely.
+  function placeCanvas(b) {
+    let nx0 = 0, ny0 = 0, nx1 = 0, ny1 = 0;
+    if (b) {
+      const W = Math.round(innerWidth * dpr), H = Math.round(innerHeight * dpr);
+      nx0 = Math.max(0, Math.floor((b[0] - 2) * dpr));
+      ny0 = Math.max(0, Math.floor((b[1] - 2) * dpr));
+      nx1 = Math.min(W, Math.ceil((b[2] + 2) * dpr));
+      ny1 = Math.min(H, Math.ceil((b[3] + 2) * dpr));
+      if (nx1 <= nx0 || ny1 <= ny0) nx0 = ny0 = nx1 = ny1 = 0;
+    }
+    const needW = nx1 - nx0, needH = ny1 - ny0;
+    if (!needW || !needH) {
+      needBox = dirtyBox = null;
+      if (!boxW && !boxH) return false;
+      boxX = boxY = boxW = boxH = 0;
+      canvas.width = 0; canvas.height = 0;
+      canvas.style.width = '0px'; canvas.style.height = '0px';
+      canvas.style.display = 'none';
+      canvas.style.transform = 'translate3d(0px, 0px, 0)';
+      return true;
+    }
+    const round16 = v => Math.ceil(v / 16) * 16;
+    let w = boxW, h = boxH;
+    if (w < needW || h < needH) {
+      w = Math.max(w, round16(needW * 1.15 + 8));
+      h = Math.max(h, round16(needH * 1.15 + 8));
+    } else if (needW <= w * 0.55 && needH <= h * 0.55) {
+      w = Math.max(64, round16(needW * 1.15 + 8));
+      h = Math.max(64, round16(needH * 1.15 + 8));
+    }
+    const W = Math.round(innerWidth * dpr), H = Math.round(innerHeight * dpr);
+    const x0 = Math.max(0, Math.min(nx0, W - w));
+    const y0 = Math.max(0, Math.min(ny0, H - h));
+    const resized = w !== boxW || h !== boxH;
+    const moved = x0 !== boxX || y0 !== boxY;
+    needBox = [nx0 - x0, ny0 - y0, nx1 - x0, ny1 - y0];
+    if (resized) dirtyBox = null;
+    if (!resized && !moved) return false;
+    boxX = x0; boxY = y0; boxW = w; boxH = h;
+    if (resized) {
+      canvas.width = w; canvas.height = h;
+      canvas.style.width = (w / dpr) + 'px';
+      canvas.style.height = (h / dpr) + 'px';
+      canvas.style.display = '';
+    }
+    if (moved) canvas.style.transform = 'translate3d(' + (x0 / dpr) + 'px, ' + (y0 / dpr) + 'px, 0)';
+    return resized;
+  }
+
   function tick() {
     frame = 0;
     const now = performance.now();
@@ -1566,36 +1500,39 @@ const bootMark = () => {
     advance(dt, goal);
     const settled = settle(goal);
 
-    if (dirty) {
-      const pad = 2;
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(Math.floor((dirty[0] - pad) * dpr), Math.floor((dirty[1] - pad) * dpr),
-        Math.ceil((dirty[2] - dirty[0] + 2 * pad) * dpr), Math.ceil((dirty[3] - dirty[1] + 2 * pad) * dpr));
-    }
-    const box = { b: null };
-    if (!placed) { dirty = null; park(goal); return; }
+    if (!placed) { park(goal); return; }
+    if (!sized) sizeCanvas();
+    if (!coloursRead) readColours();
 
     const x = pointer.x, y = pointer.y;
     const T = jellyTensor(shapeRoundness());
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
     const count = samples.length ? buildGrid(now, win) : 0;
+    advanceDrops(now);
+    const resized = placeCanvas(frameBox(now, count, x, y));
     let trailShows = false;
-    if (count && sprite) {
-      const edge = holeEdge();
-      const still = now - samples[samples.length - 1].t;
-      const front = edgeAge(count, edge, still);
-      trailShows = drawTrail(count, edge, win, front, box);
-      if (trailShows) cutHole(x, y, T);
+    if (boxW && boxH) {
+      if (!resized) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        if (dirtyBox) ctx.clearRect(dirtyBox[0], dirtyBox[1], dirtyBox[2] - dirtyBox[0], dirtyBox[3] - dirtyBox[1]);
+      }
+      if (count && sprite) {
+        const edge = holeEdge();
+        const still = now - samples[samples.length - 1].t;
+        const front = edgeAge(count, edge, still);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        trailShows = drawTrail(count, edge, win, front);
+        if (trailShows) cutHole(x, y, T);
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, -boxX, -boxY);
+      drawDrops(now);
+      drawRipples(now);
+      placeGlow(x, y);
+      drawMark(x, y, T);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      dirtyBox = needBox;
+    } else {
+      placeGlow(x, y);
     }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    drawDrops(now, box);
-    drawRipples(now, box);
-    placeGlow(x, y);
-    drawMark(x, y, T, box);
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    dirty = box.b;
-    host.dataset.x = x;
-    host.dataset.y = y;
     // the hidden cursor arms only once the mark has drawn, so a mark that dies
     // at boot never leaves the page cursorless
     if (!proven) { proven = true; arm(); }
@@ -1610,10 +1547,8 @@ const bootMark = () => {
     else frame = requestAnimationFrame(tick);
   }
 
-  readColours();
-  sizeCanvas();
   watchRatio();
-  addEventListener('resize', sizeCanvas);
+  addEventListener('resize', () => { sizeCanvas(); request(); });
   onThemeChange(() => { readColours(); request(); });
 
   // the native cursor hides on the first real mouse move, never at boot: a
@@ -1644,26 +1579,31 @@ const bootMark = () => {
       placed = true; detached = false;
       if (proven) arm();
     }
-    host.classList.add('visible');
+    // an unchanged classList write still emits a class mutation (measured in Chromium
+    // 2026-10-31), and this handler runs once per move: only the first move writes
+    if (!host.classList.contains('visible')) host.classList.add('visible');
     queueApply(e.target instanceof Element ? e.target : null);
   }, { passive: true });
 
   // the trail fades with the mark and ages out; the next move drops it
   root.addEventListener('mouseleave', e => {
+    if (!motionAllowed()) return;
     respond(e.timeStamp, () => host.classList.remove('visible'));
     left = true;
     lastEvent = null;
   });
   // not while a press is held: the pressed element owns the pointer through a
-  // capture, and a drag's own scroll would re-derive the state off the raw point
+  // capture, and a drag's own scroll would re-derive the state off the raw point;
+  // nor under a closed gate, where a scroll must arm no frame at all
   addEventListener('scroll', e => {
-    if (host.classList.contains('press')) return;
+    if (!motionAllowed() || host.classList.contains('press')) return;
     respond(e.timeStamp);
     queueApply(null);
   }, { passive: true, capture: true });
 
   // capture on the press pair, so a handler that stops propagation cannot strand the mark
   addEventListener('pointerdown', e => {
+    if (!motionAllowed()) return;
     if (e.pointerType !== 'mouse') {
       respond(e.timeStamp, () => host.classList.remove('visible'));
       detached = true;
@@ -1682,7 +1622,7 @@ const bootMark = () => {
     respond(e.timeStamp, () => host.classList.remove('press'));
   };
   addEventListener('pointerup', e => {
-    if (e.pointerType !== 'mouse') return;
+    if (!motionAllowed() || e.pointerType !== 'mouse') return;
     const at = respond(e.timeStamp);
     const was = pressedState;
     release(e);
@@ -1722,28 +1662,24 @@ const bootMark = () => {
 /* A browser cache can serve another version's cursor.css beside this file, and a page can
    load the sheet after the module runs (a script-inserted link, a media or preload swap, an
    async module). The layer boots only once its own sheet applies, told by a marker no v1 or
-   v2 sheet declares, and marks the page `cursor-v3`, which the sheet's hidden-cursor rule
-   needs beside `custom-cursor`. Until then it looks again on window load and on every
-   mouse move, so a late sheet still gets the whole layer and a legacy one never does. An
-   async module can also run before `<body>` exists; the layer then boots on load or on the
-   first mouse move once the body is there. */
+   v2 sheet declares; the first drawn frame adds `cursor-v3` and `custom-cursor` together,
+   the pair the sheet's hidden-cursor rule needs, so booting alone restyles nothing. Until
+   then it looks again on window load and on every mouse move, so a late sheet still gets
+   the whole layer and a legacy one never does. An async module can also run before `<body>`
+   exists; the layer then boots on load or on the first mouse move once the body is there. */
 const ownSheet = () => getComputedStyle(root).getPropertyValue('--cursor-v3') !== '';
 let booted = false;
 const boot = () => {
   if (booted || !document.body || !ownSheet()) return;
   booted = true;
-  root.classList.add('cursor-v3');
-  bootGrid();
   if (motionAllowed()) bootMark();
 };
-// the grid's track, and the late look for the sheet. pointermove, never mousemove: a refused
-// pointerdown default (the link guard, the drawn scrollbar's thumb) suppresses every
-// compatibility mouse event until the release, which froze the grid for a press-drag.
-// Registered before the ring's, so on each move the grid reads the pointer first
+// the late look for the sheet. pointermove, never mousemove: a refused pointerdown default
+// (the link guard, the drawn scrollbar's thumb) suppresses every compatibility mouse event
+// until the release, which would freeze a mousemove track for a press-drag.
 addEventListener('pointermove', e => {
   if (e.pointerType !== 'mouse') return;
   boot();
-  if (gridTrack) gridTrack(e);
 }, { passive: true });
 addEventListener('load', boot, { once: true });
 boot();
