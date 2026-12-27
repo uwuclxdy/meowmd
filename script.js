@@ -1,4 +1,6 @@
 import { showToast, initSidebar, initCodeCopy, initTables, initScrollFade } from './ui.js';
+import { resolveTabId, backfillMtimes, releaseLease, touchLease } from './store.js';
+import { neutralizeMathml, sourceHeadingOffsets } from './markdown.js';
 
 (() => {
     'use strict';
@@ -9,10 +11,23 @@ import { showToast, initSidebar, initCodeCopy, initTables, initScrollFade } from
             try { return localStorage.getItem(k); } catch { return null; }
         },
         set(k, v) {
-            try { localStorage.setItem(k, v); } catch { /* private mode */ }
+            try { localStorage.setItem(k, v); return true; } catch { return false; }
         },
         remove(k) {
-            try { localStorage.removeItem(k); } catch { /* private mode */ }
+            try { localStorage.removeItem(k); return true; } catch { return false; }
+        },
+        keys() {
+            try {
+                const keys = [];
+                for (let i = 0; i < localStorage.length; i++) {
+                    const key = localStorage.key(i);
+                    if (key !== null) keys.push(key);
+                }
+                return keys;
+            } catch { return []; }
+        },
+        available() {
+            try { void localStorage.length; return true; } catch { return false; }
         },
     };
 
@@ -60,40 +75,70 @@ just start typing :3`;
             try { sessionStorage.setItem(k, v); } catch { /* private mode */ }
         },
     };
-    function getTabId() {
-        let id = session.get('meowmd_tab_id');
-        if (id) return id;
-        id = 'tab_' + Math.random().toString(36).slice(2, 11) + '_' + Date.now();
-        session.set('meowmd_tab_id', id);
-        return id;
-    }
-
-    function clearOrphanedTabs() {
-        const WEEK = 7 * 24 * 60 * 60 * 1000;
-        try {
-            const now = Date.now();
-            const byTab = {};
-            for (let i = 0; i < localStorage.length; i++) {
-                const key = localStorage.key(i);
-                const m = key && /^meowmd_(content|title|mtime)_(.+)$/.exec(key);
-                if (!m) continue;
-                if (!byTab[m[2]]) byTab[m[2]] = [];
-                byTab[m[2]].push(key);
-            }
-            Object.keys(byTab).forEach((id) => {
-                if (id === tabId) return;
-                const mtime = parseInt(storage.get(`meowmd_mtime_${id}`), 10);
-                if (Number.isFinite(mtime) && now - mtime <= WEEK) return;
-                byTab[id].forEach((k) => storage.remove(k));
-            });
-        } catch { /* private mode */ }
-    }
-    const tabId = getTabId();
-    clearOrphanedTabs();
+    const winStore = {
+        get() {
+            try { return window.name || ''; } catch { return ''; }
+        },
+        set(v) {
+            try { window.name = v; } catch { /* unavailable */ }
+        },
+    };
+    const tabToken = Math.random().toString(36).slice(2, 11) + Math.random().toString(36).slice(2, 11);
+    const makeTabId = () => 'tab_' + Math.random().toString(36).slice(2, 11) + '_' + Date.now();
+    const tabId = resolveTabId({ storage, session, win: winStore, now: Date.now(), token: tabToken, makeId: makeTabId });
+    backfillMtimes(storage, Date.now());
+    const leaseTimer = setInterval(() => touchLease(storage, tabId, tabToken, Date.now()), 20000);
 
     function touch() {
         storage.set(`meowmd_mtime_${tabId}`, String(Date.now()));
     }
+
+    let notSavedEl = null;
+    // PLACEHOLDER(copy)
+    const SAVE_ERROR = 'storage is full or blocked';
+    function showNotSaved() {
+        if (!notSavedEl) {
+            notSavedEl = document.createElement('div');
+            notSavedEl.className = 'toast';
+            notSavedEl.id = 'notSaved';
+            notSavedEl.setAttribute('role', 'alert');
+            notSavedEl.innerHTML = `<div class="toast-icon" style="color:var(--danger)"><svg aria-hidden="true"><use href="#i-error"/></svg></div>
+                <div class="toast-body">
+                    <div class="toast-title"></div>
+                    <div class="toast-msg"></div>
+                    <button class="btn btn-sm btn-secondary" type="button" id="notSavedDownload"></button>
+                </div>`;
+            // PLACEHOLDER(copy)
+            notSavedEl.querySelector('.toast-title').textContent = 'not saved';
+            notSavedEl.querySelector('.toast-msg').textContent = SAVE_ERROR;
+            const btn = notSavedEl.querySelector('#notSavedDownload');
+            // PLACEHOLDER(copy)
+            btn.textContent = 'download';
+            btn.addEventListener('click', () => downloadMdBtn.click());
+            $('#toast-stack').appendChild(notSavedEl);
+        }
+        notSavedEl.hidden = false;
+    }
+    function clearNotSaved() {
+        if (!notSavedEl) return;
+        notSavedEl.remove();
+        notSavedEl = null;
+    }
+    function setSaveState(ok) {
+        if (ok) clearNotSaved(); else showNotSaved();
+    }
+    function saveDocument() {
+        const ok = storage.set(`meowmd_content_${tabId}`, input.value);
+        if (ok) {
+            const title = titleInput.value.trim();
+            if (title) storage.set(`meowmd_title_${tabId}`, title);
+            else storage.remove(`meowmd_title_${tabId}`);
+            touch();
+        }
+        setSaveState(ok);
+        return ok;
+    }
+    if (!storage.available()) setSaveState(false);
 
     const saved = storage.get(`meowmd_content_${tabId}`);
     if (saved !== null && saved !== undefined) {
@@ -103,22 +148,30 @@ just start typing :3`;
     }
 
     const savedTitle = storage.get(`meowmd_title_${tabId}`);
-    if (savedTitle) {
-        titleInput.value = savedTitle;
-        document.title = `${savedTitle} - meowmd`;
-    }
+    if (savedTitle) titleInput.value = savedTitle;
 
     titleInput.addEventListener('input', () => {
         const customTitle = titleInput.value.trim();
         if (customTitle) {
-            document.title = `${customTitle} - meowmd`;
-            storage.set(`meowmd_title_${tabId}`, customTitle);
+            if (!storage.set(`meowmd_title_${tabId}`, customTitle)) setSaveState(false);
         } else {
-            document.title = 'meowmd - a tiny markdown viewer + editor';
             storage.remove(`meowmd_title_${tabId}`);
         }
         touch();
+        updateDocumentTitle();
     });
+
+    function updateDocumentTitle() {
+        const custom = titleInput.value.trim();
+        if (custom) {
+            document.title = `${custom} - meowmd`;
+            return;
+        }
+        const heading = Array.from(previewBody.querySelectorAll('h1, h2, h3, h4, h5, h6'))
+            .find((h) => h.textContent.trim());
+        const headingText = heading ? heading.textContent.trim() : '';
+        document.title = headingText ? `${headingText} - meowmd` : 'meowmd - a tiny markdown viewer + editor';
+    }
 
     function updateWordCount() {
         if (!wordCountEl) return;
@@ -132,30 +185,71 @@ just start typing :3`;
     function flushAutosave() {
         clearTimeout(autosaveTimer);
         autosaveTimer = null;
-        storage.set(`meowmd_content_${tabId}`, input.value);
-        touch();
+        saveDocument();
+    }
+    let renderTimer = null;
+    function scheduleRender() {
+        clearTimeout(renderTimer);
+        const delay = input.value.length > 200000 ? 400 : 150;
+        renderTimer = setTimeout(() => {
+            renderTimer = null;
+            renderPreview();
+            renderEditorHighlight();
+            syncEditorHighlightScroll();
+            updateWordCount();
+        }, delay);
     }
     input.addEventListener('input', () => {
-        renderPreview();
-        renderEditorHighlight();
-        syncEditorHighlightScroll();
         updateWordCount();
+        scheduleRender();
         clearTimeout(autosaveTimer);
-        autosaveTimer = setTimeout(() => {
-            storage.set(`meowmd_content_${tabId}`, input.value);
-            touch();
-        }, 800);
+        autosaveTimer = setTimeout(saveDocument, 800);
     });
-    window.addEventListener('pagehide', flushAutosave);
+    window.addEventListener('pagehide', (e) => {
+        flushAutosave();
+        if (!e.persisted) {
+            clearInterval(leaseTimer);
+            releaseLease(storage, tabId, tabToken);
+        }
+    });
+    window.addEventListener('pageshow', (e) => {
+        if (e.persisted) touchLease(storage, tabId, tabToken, Date.now());
+    });
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') flushAutosave();
     });
 
-    function setInputRange(text, start, end, selStart, selEnd) {
-        input.setRangeText(text, start, end, 'end');
+    function focusForEdit() {
+        if (editorContainer.dataset.mode !== 'preview' || document.activeElement === input) {
+            input.focus({ preventScroll: true });
+            return null;
+        }
+        const pane = $('#inputPane');
+        const previous = pane.getAttribute('style');
+        pane.style.cssText = 'display:block;position:fixed;left:-9999px;top:0;width:240px;height:200px;';
+        input.focus({ preventScroll: true });
+        return () => {
+            if (previous === null) pane.removeAttribute('style');
+            else pane.setAttribute('style', previous);
+        };
+    }
+    function replaceRange(text, start, end, selStart, selEnd) {
+        const restore = focusForEdit();
+        input.setSelectionRange(start, end);
+        let inserted = false;
+        try {
+            inserted = document.execCommand('insertText', false, text);
+        } catch { inserted = false; }
+        if (!inserted) {
+            input.setRangeText(text, start, end, 'end');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
         input.setSelectionRange(selStart, selEnd);
-        input.focus();
-        input.dispatchEvent(new Event('input'));
+        if (restore) restore(); else input.focus();
+        return inserted;
+    }
+    function setInputRange(text, start, end, selStart, selEnd) {
+        replaceRange(text, start, end, selStart, selEnd);
     }
 
     function wrapSelection(before, after, placeholder) {
@@ -199,9 +293,12 @@ just start typing :3`;
     document.addEventListener('keydown', (e) => {
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
             e.preventDefault();
-            storage.set(`meowmd_content_${tabId}`, input.value);
-            touch();
-            showToast('success', 'saved', 'autosaved to this browser');
+            if (saveDocument()) {
+                showToast('success', 'saved', 'autosaved to this browser');
+            } else {
+                // PLACEHOLDER(copy)
+                showToast('danger', 'not saved', SAVE_ERROR);
+            }
             return;
         }
         if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || document.activeElement !== input) return;
@@ -222,14 +319,43 @@ just start typing :3`;
     });
 
     /* ---------- editor highlight ---------- */
+    const HIGHLIGHT_MAX_CHARS = 80000;
+    const HIGHLIGHT_MAX_LINE = 2000;
     let highlightPending = false;
+    let highlightSkipped = false;
+    function highlightAllowed() {
+        const value = input.value;
+        if (value.length > HIGHLIGHT_MAX_CHARS) return false;
+        let start = 0;
+        while (start < value.length) {
+            const end = value.indexOf('\n', start);
+            const lineEnd = end === -1 ? value.length : end;
+            if (lineEnd - start > HIGHLIGHT_MAX_LINE) return false;
+            if (end === -1) break;
+            start = end + 1;
+        }
+        return true;
+    }
     function renderEditorHighlight() {
-        highlightPending = editorContainer.dataset.mode === 'preview';
-        if (highlightPending) return;
+        if (editorContainer.dataset.mode === 'preview') {
+            highlightPending = true;
+            return;
+        }
         if (!editorHighlightCode || !window.Prism || !Prism.languages.markdown) {
+            highlightSkipped = true;
+            highlightPending = false;
             editorHighlightWrap.classList.add('no-highlight');
             return;
         }
+        if (!highlightAllowed()) {
+            highlightSkipped = true;
+            highlightPending = false;
+            editorHighlightWrap.classList.add('no-highlight');
+            editorHighlightCode.textContent = '';
+            return;
+        }
+        highlightSkipped = false;
+        highlightPending = false;
         let html;
         try {
             html = Prism.highlight(input.value, Prism.languages.markdown, 'markdown');
@@ -238,18 +364,28 @@ just start typing :3`;
         }
         editorHighlightCode.innerHTML = html;
         editorHighlightWrap.classList.remove('no-highlight');
+        syncEditorHighlightScroll();
     }
 
     function syncEditorHighlightScroll() {
-        if (!editorHighlight) return;
+        if (!editorHighlight || highlightSkipped) return;
         editorHighlight.scrollTop = input.scrollTop;
         editorHighlight.scrollLeft = input.scrollLeft;
     }
 
     input.addEventListener('scroll', syncEditorHighlightScroll, { passive: true });
+    const themeToggleBtn = document.querySelector('[data-theme-toggle]');
+    const themeTip = $('#tip-theme');
+    function updateThemeTooltip() {
+        if (!themeToggleBtn || !themeTip) return;
+        const label = themeToggleBtn.getAttribute('aria-label');
+        if (label) themeTip.textContent = label.charAt(0).toLowerCase() + label.slice(1);
+    }
+    updateThemeTooltip();
     const themeObserver = new MutationObserver(() => {
         renderEditorHighlight();
         renderMermaidOnThemeChange();
+        updateThemeTooltip();
     });
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
@@ -326,8 +462,22 @@ just start typing :3`;
         });
     }
 
+    const FORBIDDEN_TAGS = [
+        'style', 'form', 'button', 'select', 'textarea', 'option', 'optgroup',
+        'fieldset', 'legend', 'label', 'output', 'progress', 'meter', 'dialog',
+        'marquee', 'video', 'audio', 'source', 'track',
+    ];
+    if (window.DOMPurify) {
+        DOMPurify.addHook('uponSanitizeElement', (node, data) => {
+            if ((data.tagName || '').toLowerCase() !== 'input') return;
+            const type = (node.getAttribute('type') || '').toLowerCase();
+            const isTaskCheckbox = type === 'checkbox' && node.hasAttribute('disabled') && node.closest && node.closest('li');
+            if (!isTaskCheckbox && node.parentNode) node.parentNode.removeChild(node);
+        });
+    }
+
     function renderPreview() {
-        const markdown = input.value;
+        const markdown = neutralizeMathml(input.value);
         if (typeof marked === 'undefined' || typeof DOMPurify === 'undefined') {
             previewBody.innerHTML = '<p>editor libraries failed to load. hard refresh?</p>';
             return;
@@ -339,7 +489,7 @@ just start typing :3`;
             previewBody.innerHTML = '<p>could not parse markdown.</p>';
             return;
         }
-        previewBody.innerHTML = processCodeBlocks(DOMPurify.sanitize(html, { FORBID_ATTR: ['style'] }));
+        previewBody.innerHTML = processCodeBlocks(DOMPurify.sanitize(html, { FORBID_TAGS: FORBIDDEN_TAGS, FORBID_ATTR: ['style'] }));
         $('#emptyPreview').hidden = markdown.trim() !== '';
         wrapTables(previewBody);
         initTables();
@@ -353,6 +503,7 @@ just start typing :3`;
         }
         buildCallouts(previewBody);
         buildToc();
+        updateDocumentTitle();
         wireTaskLists();
         renderMermaidBlocks();
         initCodeCopy();
@@ -457,10 +608,29 @@ just start typing :3`;
         });
     }
 
+    function scrollEditorToOffset(offset) {
+        const cs = getComputedStyle(input);
+        const mirror = document.createElement('div');
+        mirror.style.cssText = 'position:fixed;top:0;left:-9999px;visibility:hidden;white-space:pre-wrap;overflow-wrap:break-word;box-sizing:border-box;';
+        for (const prop of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight',
+            'letterSpacing', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+            'tabSize', 'fontVariantLigatures', 'overflowWrap']) mirror.style[prop] = cs[prop];
+        mirror.style.width = input.clientWidth + 'px';
+        mirror.appendChild(document.createTextNode(input.value.slice(0, offset)));
+        const marker = document.createElement('span');
+        marker.textContent = input.value.charAt(offset) || '\u200b';
+        mirror.appendChild(marker);
+        document.body.appendChild(mirror);
+        const top = marker.getBoundingClientRect().top - mirror.getBoundingClientRect().top - parseFloat(cs.paddingTop);
+        mirror.remove();
+        input.scrollTop = Math.max(0, top);
+    }
+
     function buildToc() {
         const headings = Array.from(previewBody.querySelectorAll('h1, h2, h3, h4, h5, h6'))
             .filter((h) => !h.closest('section.footnotes'));
         const items = [];
+        const sourceOffsets = sourceHeadingOffsets(input.value);
 
         tocItems = items;
         if (headings.length === 0) {
@@ -469,9 +639,11 @@ just start typing :3`;
         }
 
         const usedIds = new Set();
-        headings.forEach((heading) => {
+        headings.forEach((heading, index) => {
+            const text = heading.textContent.trim();
+            if (!text) return;
             if (!heading.id) {
-                const base = slugifyHeading(heading.textContent) || 'section';
+                const base = slugifyHeading(text) || 'section';
                 let id = base;
                 let n = 1;
                 while (usedIds.has(id)) id = `${base}-${n++}`;
@@ -479,7 +651,6 @@ just start typing :3`;
             }
             usedIds.add(heading.id);
             const level = parseInt(heading.tagName.charAt(1), 10);
-            const text = heading.textContent.trim();
             addHeadingAnchor(heading);
             const btn = document.createElement('button');
             btn.className = `nav-item toc-level-${level}`;
@@ -489,9 +660,13 @@ just start typing :3`;
             btn.appendChild(span);
             btn.addEventListener('click', () => {
                 sidebarToggle.click();
-                if (editorContainer.dataset.mode === 'markdown') previewMode.click();
-                preview.focus({ preventScroll: true });
-                heading.scrollIntoView({ block: 'start' });
+                if (editorContainer.dataset.mode === 'markdown') {
+                    scrollEditorToOffset(sourceOffsets[index] ?? 0);
+                    input.focus({ preventScroll: true });
+                } else {
+                    preview.focus({ preventScroll: true });
+                    heading.scrollIntoView({ block: 'start' });
+                }
             });
             items.push({ el: heading, link: btn, level });
         });
@@ -504,8 +679,12 @@ just start typing :3`;
     }
 
     function updateTocActive() {
+        if (!tocItems.length) return;
         const top = preview.getBoundingClientRect().top + 48;
-        const active = tocItems.findLast(item => item.el.getBoundingClientRect().top <= top);
+        const atBottom = preview.scrollTop + preview.clientHeight >= preview.scrollHeight - 2;
+        const active = atBottom
+            ? tocItems[tocItems.length - 1]
+            : tocItems.findLast(item => item.el.getBoundingClientRect().top <= top);
         const current = tocContent.querySelector('.nav-item.active');
         if (current === active?.link) return;
         if (current) {
@@ -515,6 +694,11 @@ just start typing :3`;
         if (active) {
             active.link.classList.add('active');
             active.link.setAttribute('aria-current', 'true');
+            if (!sidebarEl.hidden) {
+                const row = active.link.getBoundingClientRect();
+                const box = sidebarEl.getBoundingClientRect();
+                if (row.top < box.top || row.bottom > box.bottom) active.link.scrollIntoView({ block: 'nearest' });
+            }
         }
     }
 
@@ -564,7 +748,7 @@ just start typing :3`;
             preview.scrollTop += block.getBoundingClientRect().top - preview.getBoundingClientRect().top - inset;
         }
         syncEditorHighlightScroll();
-        storage.set('meowmd_mode', mode);
+        storage.set(narrow.matches ? 'meowmd_mode_narrow' : 'meowmd_mode', mode);
     }
     modeBtns.forEach(btn => btn.addEventListener('click', () => applyMode(btn.dataset.mode)));
     $('#startWriting').addEventListener('click', () => {
@@ -602,22 +786,49 @@ just start typing :3`;
 
     /* ---------- drag-drop .md ---------- */
     const isFileDrag = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+    function setDropCue(on) {
+        editorContainer.classList.toggle('drop-target', on);
+    }
     document.addEventListener('dragover', (e) => {
-        if (isFileDrag(e)) e.preventDefault();
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        setDropCue(!!(e.target && e.target.closest && e.target.closest('.editor-shell')));
+    });
+    document.addEventListener('dragleave', (e) => {
+        if (!isFileDrag(e)) return;
+        const rect = editorContainer.getBoundingClientRect();
+        if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) setDropCue(false);
     });
     document.addEventListener('drop', (e) => {
         if (!isFileDrag(e)) return;
         e.preventDefault();
-        if (!e.target.closest('.editor-shell')) return;
-        const file = Array.from(e.dataTransfer.files).find((f) => /\.(md|markdown)$/i.test(f.name));
-        if (!file) return;
+        setDropCue(false);
+        const files = Array.from(e.dataTransfer.files || []);
+        if (!e.target.closest('.editor-shell')) {
+            if (files.length) {
+                // PLACEHOLDER(copy)
+                showToast('warning', 'ignored', 'only markdown files open here');
+            }
+            return;
+        }
+        if (files.length !== 1) {
+            // PLACEHOLDER(copy)
+            showToast('warning', 'ignored', 'drop one file at a time');
+            return;
+        }
+        const file = files[0];
+        if (!/\.(md|markdown)$/i.test(file.name)) {
+            // PLACEHOLDER(copy)
+            showToast('warning', 'ignored', 'only markdown files open here');
+            return;
+        }
         const reader = new FileReader();
         reader.onload = () => {
+            if (typeof reader.result !== 'string') return;
             if (input.value.trim() !== '' && !window.confirm('replace the current document with this file?')) return;
-            input.value = reader.result;
+            replaceRange(reader.result, 0, input.value.length, reader.result.length, reader.result.length);
             titleInput.value = file.name.replace(/\.(md|markdown)$/i, '');
             titleInput.dispatchEvent(new Event('input'));
-            input.dispatchEvent(new Event('input'));
         };
         reader.readAsText(file);
     });
@@ -645,9 +856,13 @@ just start typing :3`;
             box.removeAttribute('disabled');
             box.addEventListener('click', () => {
                 const lines = input.value.split('\n');
-                lines[lineIdx] = lines[lineIdx].replace(/\[[ xX]\]/, box.checked ? '[x]' : '[ ]');
-                input.value = lines.join('\n');
-                input.dispatchEvent(new Event('input'));
+                const line = lines[lineIdx];
+                const match = /\[[ xX]\]/.exec(line);
+                if (!match) return;
+                let lineStart = 0;
+                for (let k = 0; k < lineIdx; k++) lineStart += lines[k].length + 1;
+                const at = lineStart + match.index + 1;
+                replaceRange(box.checked ? 'x' : ' ', at, at + 1, at + 1, at + 1);
             });
         });
     }
@@ -684,12 +899,28 @@ just start typing :3`;
     function setSplit(percent) {
         const value = Math.max(20, Math.min(80, percent));
         editorContainer.style.setProperty('--split', value + '%');
-        resizer.setAttribute('aria-valuenow', String(Math.round(value)));
+        if (!narrow.matches) resizer.setAttribute('aria-valuenow', String(Math.round(value)));
+    }
+    function setSplitY(percent) {
+        const value = Math.max(20, Math.min(80, percent));
+        editorContainer.style.setProperty('--split-y', value + '%');
+        if (narrow.matches) resizer.setAttribute('aria-valuenow', String(Math.round(value)));
     }
     const savedSplit = parseFloat(storage.get('meowmd_split'));
     if (Number.isFinite(savedSplit)) setSplit(savedSplit);
+    const savedSplitY = parseFloat(storage.get('meowmd_split_y'));
+    if (Number.isFinite(savedSplitY)) setSplitY(savedSplitY);
+    function syncResizerAxis() {
+        const stacked = narrow.matches;
+        resizer.setAttribute('aria-orientation', stacked ? 'horizontal' : 'vertical');
+        const raw = stacked ? editorContainer.style.getPropertyValue('--split-y') : editorContainer.style.getPropertyValue('--split');
+        resizer.setAttribute('aria-valuenow', String(Math.round(parseFloat(raw) || 50)));
+    }
+    narrow.addEventListener('change', syncResizerAxis);
+    syncResizerAxis();
     function persistSplit() {
-        storage.set('meowmd_split', editorContainer.style.getPropertyValue('--split'));
+        if (narrow.matches) storage.set('meowmd_split_y', editorContainer.style.getPropertyValue('--split-y'));
+        else storage.set('meowmd_split', editorContainer.style.getPropertyValue('--split'));
     }
     resizer.addEventListener('pointerdown', (e) => {
         if (e.button !== 0) return;
@@ -700,16 +931,22 @@ just start typing :3`;
     resizer.addEventListener('pointermove', (e) => {
         if (!resizer.hasPointerCapture(e.pointerId)) return;
         const rect = editorContainer.getBoundingClientRect();
-        setSplit((e.clientX - rect.left - resizer.offsetWidth / 2) / rect.width * 100);
+        if (narrow.matches) setSplitY((e.clientY - rect.top - resizer.offsetHeight / 2) / rect.height * 100);
+        else setSplit((e.clientX - rect.left - resizer.offsetWidth / 2) / rect.width * 100);
     });
     resizer.addEventListener('lostpointercapture', () => {
         document.body.classList.remove('resizing');
         persistSplit();
     });
     resizer.addEventListener('keydown', (e) => {
-        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        const stacked = narrow.matches;
+        const back = stacked ? 'ArrowUp' : 'ArrowLeft';
+        const forward = stacked ? 'ArrowDown' : 'ArrowRight';
+        if (e.key !== back && e.key !== forward) return;
         e.preventDefault();
-        setSplit(Number(resizer.getAttribute('aria-valuenow')) + (e.key === 'ArrowRight' ? 2 : -2));
+        const now = Number(resizer.getAttribute('aria-valuenow')) || 50;
+        const next = now + (e.key === forward ? 2 : -2);
+        if (stacked) setSplitY(next); else setSplit(next);
         persistSplit();
     });
 
@@ -803,6 +1040,8 @@ just start typing :3`;
         // Keep the source available to the copy button, including on a cache hit.
         content.querySelector('pre').hidden = true;
         content.querySelector('.mermaid-diagram')?.remove();
+        content.querySelector('.mermaid-error')?.remove();
+        content.classList.remove('mermaid-failed');
         content.appendChild(diagram);
         content.classList.add('mermaid-rendered');
         enableScroll(diagram);
@@ -844,6 +1083,20 @@ just start typing :3`;
             content.querySelector('.mermaid-diagram')?.remove();
             content.querySelector('pre').hidden = false;
             content.classList.remove('mermaid-rendered');
+            content.classList.add('mermaid-failed');
+            let message = content.querySelector('.mermaid-error');
+            if (!message) {
+                message = document.createElement('div');
+                message.className = 'mermaid-error';
+                message.setAttribute('role', 'status');
+                content.insertBefore(message, content.querySelector('pre'));
+            }
+            const label = document.createElement('span');
+            // PLACEHOLDER(copy)
+            label.textContent = 'diagram unavailable';
+            const detail = document.createElement('code');
+            detail.textContent = err && err.message ? err.message : '';
+            message.replaceChildren(label, detail);
             // PLACEHOLDER(copy)
             showToast('danger', 'diagram unavailable', 'showing the source');
         }
@@ -868,8 +1121,11 @@ just start typing :3`;
 
     /* ---------- init ---------- */
     Object.keys(LANGUAGE_ALIASES).forEach((alias) => aliasLanguage(alias, LANGUAGE_ALIASES[alias]));
-    const savedMode = storage.get('meowmd_mode');
-    (modeBtns.find(btn => btn.dataset.mode === savedMode) || $('.tab-box.active')).click();
+    const modeKey = () => (narrow.matches ? 'meowmd_mode_narrow' : 'meowmd_mode');
+    const savedMode = storage.get(modeKey());
+    const initialMode = modeBtns.find(btn => btn.dataset.mode === savedMode)
+        || modeBtns.find(btn => btn.dataset.mode === (narrow.matches ? 'preview' : 'split'));
+    (initialMode || $('.tab-box.active')).click();
     renderPreview();
     renderEditorHighlight();
     updateWordCount();

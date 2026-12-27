@@ -244,9 +244,13 @@
 
     <header class="app-bar">
         <div class="document-tools">
-            <button class="btn btn-secondary" id="sidebarToggle" aria-expanded="false" aria-controls="contentsPanel" aria-haspopup="true" aria-label="open contents">
-                <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg><span>contents</span>
-            </button>
+            <span class="tooltip-wrap">
+                <button class="btn btn-secondary" id="sidebarToggle" aria-expanded="false" aria-controls="contentsPanel" aria-haspopup="true" aria-label="open contents" aria-describedby="tip-contents">
+                    <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg><span>contents</span>
+                </button>
+                <!-- PLACEHOLDER(copy) -->
+                <span class="popover tooltip" id="tip-contents" role="tooltip" hidden>open contents</span>
+            </span>
             <nav class="popover contents" id="contentsPanel" aria-label="document contents" hidden>
                 <div class="nav-group-label">contents</div>
                 <div id="tocContent"></div>
@@ -263,22 +267,42 @@
             <button class="tab-box" type="button" data-mode="preview"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>preview</button>
         </div>
         <div class="toolbar toolbar-center">
-            <button class="btn btn-icon theme-eye" data-theme-toggle aria-label="switch to light theme"></button>
-            <!-- PLACEHOLDER(copy) -->
-            <button class="btn btn-icon" id="fileToggle" aria-label="document tools" aria-controls="fileTools" aria-expanded="false" aria-haspopup="true">
-                <svg aria-hidden="true"><use href="#i-more"/></svg>
-            </button>
+            <span class="tooltip-wrap">
+                <button class="btn btn-icon theme-eye" data-theme-toggle aria-label="switch to light theme" aria-describedby="tip-theme"></button>
+                <!-- PLACEHOLDER(copy) -->
+                <span class="popover tooltip" id="tip-theme" role="tooltip" hidden>switch to light theme</span>
+            </span>
+            <span class="tooltip-wrap file-toggle-wrap">
+                <!-- PLACEHOLDER(copy) -->
+                <button class="btn btn-icon" id="fileToggle" aria-label="document tools" aria-controls="fileTools" aria-expanded="false" aria-haspopup="true" aria-describedby="tip-file">
+                    <svg aria-hidden="true"><use href="#i-more"/></svg>
+                </button>
+                <!-- PLACEHOLDER(copy) -->
+                <span class="popover tooltip" id="tip-file" role="tooltip" hidden>document tools</span>
+            </span>
             <div class="popover" id="fileTools" hidden></div>
             <div class="file-tools">
-                <button class="btn btn-icon" id="copyMdBtn" type="button" aria-label="copy markdown">
-                    <svg aria-hidden="true"><use href="#i-copy"/></svg>
-                </button>
-                <button class="btn btn-icon" id="downloadMdBtn" type="button" aria-label="download markdown as .md">
-                    <svg aria-hidden="true"><use href="#i-download"/></svg>
-                </button>
-                <a class="btn btn-icon" href="https://github.com/uwuclxdy/meowmd" target="_blank" rel="noopener noreferrer" aria-label="view source on github">
-                    <svg aria-hidden="true"><use href="#i-external"/></svg>
-                </a>
+                <span class="tooltip-wrap">
+                    <button class="btn btn-icon" id="copyMdBtn" type="button" aria-label="copy markdown" aria-describedby="tip-copy">
+                        <svg aria-hidden="true"><use href="#i-copy"/></svg>
+                    </button>
+                    <!-- PLACEHOLDER(copy) -->
+                    <span class="popover tooltip" id="tip-copy" role="tooltip" hidden>copy markdown</span>
+                </span>
+                <span class="tooltip-wrap">
+                    <button class="btn btn-icon" id="downloadMdBtn" type="button" aria-label="download markdown as .md" aria-describedby="tip-download">
+                        <svg aria-hidden="true"><use href="#i-download"/></svg>
+                    </button>
+                    <!-- PLACEHOLDER(copy) -->
+                    <span class="popover tooltip" id="tip-download" role="tooltip" hidden>download markdown as .md</span>
+                </span>
+                <span class="tooltip-wrap">
+                    <a class="btn btn-icon" href="https://github.com/uwuclxdy/meowmd" target="_blank" rel="noopener noreferrer" aria-label="view source on github" aria-describedby="tip-source">
+                        <svg aria-hidden="true"><use href="#i-external"/></svg>
+                    </a>
+                    <!-- PLACEHOLDER(copy) -->
+                    <span class="popover tooltip" id="tip-source" role="tooltip" hidden>view source on github</span>
+                </span>
             </div>
         </div>
     </header>
@@ -286,14 +310,18 @@
         <div class="editor-shell" id="editorContainer" data-mode="split">
             <section class="card input-pane" id="inputPane" aria-label="markdown editor">
                 <div class="editor-highlight-wrap">
-                    <pre class="editor-highlight" id="editorHighlight" aria-hidden="true"><code class="language-markdown" id="editorHighlightCode"></code></pre>
+                    <pre class="editor-highlight" id="editorHighlight" aria-hidden="true" inert><code class="language-markdown" id="editorHighlightCode"></code></pre>
                     <textarea id="markdownInput" class="markdown-input" aria-label="markdown document" spellcheck="false" placeholder="# markdown goes here~"></textarea>
                 </div>
                 <div class="pane-head">
                     <span class="word-count num" id="wordCount"></span>
-                    <button class="btn btn-icon btn-sm" id="scrollSyncBtn" type="button" aria-pressed="false" aria-label="sync editor and preview scroll">
-                        <svg aria-hidden="true"><use href="#i-refresh"/></svg>
-                    </button>
+                    <span class="tooltip-wrap">
+                        <button class="btn btn-icon btn-sm" id="scrollSyncBtn" type="button" aria-pressed="false" aria-label="sync editor and preview scroll" aria-describedby="tip-sync">
+                            <svg aria-hidden="true"><use href="#i-refresh"/></svg>
+                        </button>
+                        <!-- PLACEHOLDER(copy) -->
+                        <span class="popover tooltip" id="tip-sync" role="tooltip" hidden>sync editor and preview scroll</span>
+                    </span>
                 </div>
             </section>
             <div class="resizer" id="resizer" role="separator" aria-orientation="vertical" aria-controls="inputPane" aria-valuemin="20" aria-valuemax="80" aria-valuenow="50" aria-label="resize panes" tabindex="0"></div>
@@ -310,9 +338,13 @@
         </div>
     </main>
 
-    <button class="btn btn-icon scroll-to-top" id="scrollToTop" type="button" aria-label="back to top">
-        <svg aria-hidden="true"><use href="#i-chevron-up"/></svg>
-    </button>
+    <span class="tooltip-wrap scroll-to-top-wrap">
+        <button class="btn btn-icon scroll-to-top" id="scrollToTop" type="button" aria-label="back to top" aria-describedby="tip-top">
+            <svg aria-hidden="true"><use href="#i-chevron-up"/></svg>
+        </button>
+        <!-- PLACEHOLDER(copy) -->
+        <span class="popover tooltip" id="tip-top" role="tooltip" hidden>back to top</span>
+    </span>
 
     <div class="toast-stack" id="toast-stack"></div>
 

@@ -79,15 +79,16 @@ body {
   min-height: 0;
   min-width: 0;
 }
-.editor-shell { --split: 50%; }
+.editor-shell { --split: 50%; --split-y: 50%; }
+.editor-shell.drop-target > .card { outline: 2px dashed var(--accent); outline-offset: -2px; }
 .editor-shell[data-mode="markdown"] :is(.preview-pane, .resizer, #scrollSyncBtn),
 .editor-shell[data-mode="preview"] :is(.input-pane, .resizer),
-body:has(.editor-shell[data-mode="markdown"]) .scroll-to-top { display: none; }
+body:has(.editor-shell[data-mode="markdown"]) .scroll-to-top-wrap { display: none; }
 .input-pane.card {
   flex: none;
   flex-direction: column;
   margin: var(--space-2) 0 var(--space-5) var(--gutter);
-  width: clamp(15rem, var(--split) - var(--gutter), 100% - var(--gutter) - 17rem);
+  width: clamp(15rem, var(--split) - var(--gutter), calc(100% - 3 * var(--gutter) - var(--space-6) - var(--space-3) - 33rem));
   padding: 0;
   overflow: hidden;
 }
@@ -147,7 +148,7 @@ body:has(.editor-shell[data-mode="markdown"]) .scroll-to-top { display: none; }
 .markdown-input::selection { color: var(--ink-on-eye); background: var(--eye); }
 .no-highlight .markdown-input { color: var(--text); }
 .no-highlight .editor-highlight { display: none; }
-.editor-highlight { pointer-events: none; overflow: hidden; }
+.editor-highlight { pointer-events: none; overflow: hidden; user-select: none; }
 .editor-highlight code { font: inherit; white-space: inherit; color: inherit; background: none; padding: 0; }
 .editor-highlight code::after { content: "\200b"; }
 .resizer {
@@ -232,6 +233,8 @@ body.resizing { user-select: none; }
 .code-head[aria-expanded="false"] .collapse-arrow { transform: rotate(-90deg); }
 .code-content > pre { padding-inline-end: var(--space-12); }
 .code-content.mermaid-rendered { background: var(--well); border-radius: 0 0 var(--r-1) var(--r-1); }
+.mermaid-error { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); padding: var(--space-3) var(--space-4) 0; font-size: var(--t-2); color: var(--danger); }
+.mermaid-error code { font-size: var(--t-1); color: var(--text-3); white-space: pre-wrap; }
 .mermaid-diagram { overflow-x: auto; padding: var(--space-5) var(--space-12); }
 .mermaid-diagram svg { display: block; max-width: none !important; height: auto; margin-inline: auto; }
 .prose section.footnotes {
@@ -243,8 +246,11 @@ body.resizing { user-select: none; }
 }
 .prose sup a[data-footnote-ref], .prose a[data-footnote-backref] { margin-inline-start: var(--space-1); }
 .prose input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
-.scroll-to-top { position: fixed; bottom: var(--space-5); right: var(--gutter); z-index: 5; }
+.scroll-to-top-wrap { position: fixed; bottom: var(--space-5); right: var(--gutter); z-index: 5; }
+.scroll-to-top { position: static; }
 .scroll-to-top:not(.visible) { visibility: hidden; }
+.file-toggle-wrap { display: none; }
+#notSaved .btn { margin-top: var(--space-2); }
 #emptyPreview { min-height: 100%; justify-content: center; }
 
 .token { color: var(--syntax, inherit); }
@@ -273,10 +279,13 @@ body.resizing { user-select: none; }
 }
 @media (max-width: 768px) {
   #fileToggle { display: inline-flex; }
+  .file-toggle-wrap { display: inline-flex; }
   .editor-shell { flex-direction: column; }
   .editor-shell .input-pane.card { margin: var(--space-1) var(--gutter) var(--space-3); width: auto; flex: 1; }
+  .editor-shell[data-mode="split"] .input-pane.card { flex: 0 0 var(--split-y); }
   .editor-shell .preview-pane.card { margin-inline: var(--gutter); margin-block: var(--space-1) var(--space-3); }
-  .resizer { display: none; }
+  .resizer { display: block; cursor: row-resize; }
+  .resizer::after { width: var(--space-12); height: var(--space-1); }
   .preview-content, [data-mode="split"] .preview-content { padding: var(--space-4) var(--gutter) var(--space-16); }
   .markdown-input, .editor-highlight { font-size: var(--t-4); padding: var(--space-4); }
   .app-bar .tab-box { padding-inline: var(--space-2); }
@@ -302,6 +311,12 @@ body.resizing { user-select: none; }
   .app-bar, .input-pane, .resizer, .toast-stack, .scroll-to-top, .skip-link, .sky-clouds,
   .heading-anchor, .code-copy, #emptyPreview, body::after { display: none !important; }
   html, body { background: none !important; }
+  html { color-scheme: light !important; }
+  body, body * { color: CanvasText !important; background-color: transparent !important; border-color: GrayText !important; box-shadow: none !important; text-shadow: none !important; }
+  .prose .token { color: CanvasText !important; }
+  .mermaid-diagram svg :is(text, tspan) { fill: CanvasText !important; }
+  .mermaid-diagram svg :is(path, line, polyline, polygon, rect, circle, ellipse) { stroke: GrayText !important; }
+  .mermaid-diagram svg :is(rect, polygon, circle, ellipse) { fill: none !important; }
   body, .editor-area, .editor-shell, .preview-pane, .preview-content, .prose .table-wrap, .mermaid-diagram {
     display: block !important;
     container-type: normal;
