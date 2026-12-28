@@ -1,6 +1,8 @@
 import { showToast, initSidebar, initCodeCopy, initTables, initScrollFade, initTabs } from './ui.js';
-import { resolveTabId, backfillMtimes, releaseLease, touchLease } from './store.js';
-import { neutralizeMathml, sourceHeadingOffsets } from './markdown.js';
+import {
+    resolveTab, saveDocument as persistDocument, touchTabLease, releaseLease, backfillMtimes,
+} from './store.js';
+import { neutralizeMathml, sourceHeadingOffsets, taskListLineIndexes } from './markdown.js';
 
 (() => {
     'use strict';
@@ -35,6 +37,8 @@ import { neutralizeMathml, sourceHeadingOffsets } from './markdown.js';
     const input = $('#markdownInput');
     const preview = $('#previewContent');
     const previewBody = $('#previewBody');
+    const previewPane = $('#previewPane');
+    const inputPane = $('#inputPane');
     const resizer = $('#resizer');
     const editorContainer = $('#editorContainer');
     const modeBtns = Array.from(document.querySelectorAll('.tabs-boxed-wrap[aria-label="view mode"] .tab-box'));
@@ -52,6 +56,8 @@ import { neutralizeMathml, sourceHeadingOffsets } from './markdown.js';
     const editorHighlightCode = $('#editorHighlightCode');
     const editorHighlightWrap = $('.editor-highlight-wrap');
     const wordCountEl = $('#wordCount');
+    const pageIds = new Set(['notSaved', 'notSavedDownload']);
+    document.querySelectorAll('[id]').forEach((el) => pageIds.add(el.id));
 
     const DEFAULT_MARKDOWN = `# markdown goes here~
 
@@ -88,13 +94,13 @@ just start typing :3`;
     };
     const tabToken = Math.random().toString(36).slice(2, 11) + Math.random().toString(36).slice(2, 11);
     const makeTabId = () => 'tab_' + Math.random().toString(36).slice(2, 11) + '_' + Date.now();
-    const tabId = resolveTabId({ storage, session, win: winStore, now: Date.now(), token: tabToken, makeId: makeTabId });
+    const toastStackEl = $('#toast-stack');
+    let tab = resolveTab({ storage, session, win: winStore, now: Date.now(), token: tabToken, makeId: makeTabId });
     backfillMtimes(storage, Date.now());
-    const leaseTimer = setInterval(() => touchLease(storage, tabId, tabToken, Date.now()), 20000);
-
-    function touch() {
-        storage.set(`meowmd_mtime_${tabId}`, String(Date.now()));
-    }
+    let dirty = false;
+    const leaseTimer = setInterval(() => {
+        tab = touchTabLease({ storage, state: tab, now: Date.now(), token: tabToken, makeId: makeTabId });
+    }, 20000);
 
     let notSavedEl = null;
     // PLACEHOLDER(copy)
@@ -118,7 +124,7 @@ just start typing :3`;
             // PLACEHOLDER(copy)
             btn.textContent = 'download';
             btn.addEventListener('click', () => downloadMdBtn.click());
-            $('#toast-stack').appendChild(notSavedEl);
+            toastStackEl.appendChild(notSavedEl);
         }
         notSavedEl.hidden = false;
     }
@@ -131,37 +137,32 @@ just start typing :3`;
         if (ok) clearNotSaved(); else showNotSaved();
     }
     function saveDocument() {
-        const ok = storage.set(`meowmd_content_${tabId}`, input.value);
-        if (ok) {
-            const title = titleInput.value.trim();
-            if (title) storage.set(`meowmd_title_${tabId}`, title);
-            else storage.remove(`meowmd_title_${tabId}`);
-            touch();
-        }
-        setSaveState(ok);
-        return ok;
+        const result = persistDocument({
+            storage, session, win: winStore, state: tab,
+            text: input.value, title: titleInput.value, now: Date.now(),
+            token: tabToken, makeId: makeTabId,
+        });
+        tab = result.state;
+        if (result.ok) dirty = false;
+        setSaveState(result.ok);
+        return result.ok;
     }
-    if (!storage.available()) setSaveState(false);
+    if (!storage.available() || !tab.storageOk || tab.unsaved) setSaveState(false);
 
-    const saved = storage.get(`meowmd_content_${tabId}`);
+    const saved = tab.sourceId ? storage.get(`meowmd_content_${tab.sourceId}`) : null;
     if (saved !== null && saved !== undefined) {
         input.value = saved;
     } else {
         input.value = DEFAULT_MARKDOWN;
     }
 
-    const savedTitle = storage.get(`meowmd_title_${tabId}`);
+    const savedTitle = tab.sourceId ? storage.get(`meowmd_title_${tab.sourceId}`) : null;
     if (savedTitle) titleInput.value = savedTitle;
 
     titleInput.addEventListener('input', () => {
-        const customTitle = titleInput.value.trim();
-        if (customTitle) {
-            if (!storage.set(`meowmd_title_${tabId}`, customTitle)) setSaveState(false);
-        } else {
-            storage.remove(`meowmd_title_${tabId}`);
-        }
-        touch();
+        dirty = true;
         updateDocumentTitle();
+        saveDocument();
     });
 
     function updateDocumentTitle() {
@@ -188,7 +189,7 @@ just start typing :3`;
     function flushAutosave() {
         clearTimeout(autosaveTimer);
         autosaveTimer = null;
-        saveDocument();
+        if (dirty) saveDocument();
     }
     let renderTimer = null;
     function scheduleRender() {
@@ -203,20 +204,25 @@ just start typing :3`;
         }, delay);
     }
     input.addEventListener('input', () => {
+        dirty = true;
+        markEditorStale();
         updateWordCount();
         scheduleRender();
         clearTimeout(autosaveTimer);
-        autosaveTimer = setTimeout(saveDocument, 800);
+        autosaveTimer = setTimeout(() => {
+            autosaveTimer = null;
+            if (dirty) saveDocument();
+        }, 800);
     });
     window.addEventListener('pagehide', (e) => {
         flushAutosave();
         if (!e.persisted) {
             clearInterval(leaseTimer);
-            releaseLease(storage, tabId, tabToken);
+            releaseLease(storage, tab.id, tabToken);
         }
     });
     window.addEventListener('pageshow', (e) => {
-        if (e.persisted) touchLease(storage, tabId, tabToken, Date.now());
+        if (e.persisted) tab = touchTabLease({ storage, state: tab, now: Date.now(), token: tabToken, makeId: makeTabId });
     });
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') flushAutosave();
@@ -338,6 +344,10 @@ just start typing :3`;
             start = end + 1;
         }
         return true;
+    }
+    function markEditorStale() {
+        highlightPending = true;
+        editorHighlightWrap.classList.add('no-highlight');
     }
     function renderEditorHighlight() {
         if (editorContainer.dataset.mode === 'preview') {
@@ -493,6 +503,7 @@ just start typing :3`;
             return;
         }
         previewBody.innerHTML = processCodeBlocks(DOMPurify.sanitize(html, { FORBID_TAGS: FORBIDDEN_TAGS, FORBID_ATTR: ['style'] }));
+        protectPageIds();
         $('#emptyPreview').hidden = markdown.trim() !== '';
         wrapTables(previewBody);
         initTables();
@@ -720,7 +731,9 @@ just start typing :3`;
     function updateTocActive() {
         if (!tocItems.length || editorContainer.dataset.mode === 'markdown') return;
         const top = preview.getBoundingClientRect().top + 48;
-        const atBottom = preview.scrollTop + preview.clientHeight >= preview.scrollHeight - 2;
+        const scrollable = preview.scrollHeight > preview.clientHeight + 2;
+        const atBottom = scrollable
+            && preview.scrollTop + preview.clientHeight >= preview.scrollHeight - 2;
         const active = atBottom
             ? tocItems[tocItems.length - 1]
             : tocItems.findLast(item => item.el.getBoundingClientRect().top <= top);
@@ -819,6 +832,28 @@ just start typing :3`;
         restorePreviewPlace(place);
     });
 
+    function protectPageIds() {
+        const used = new Set(pageIds);
+        previewBody.querySelectorAll('[id]').forEach((el) => used.add(el.id));
+        const renamed = new Map();
+        previewBody.querySelectorAll('[id]').forEach((el) => {
+            const old = el.id;
+            if (!pageIds.has(old)) return;
+            let n = 1;
+            let next = `${old}-${n}`;
+            while (used.has(next)) next = `${old}-${++n}`;
+            used.add(next);
+            el.id = next;
+            if (!renamed.has(old)) renamed.set(old, next);
+        });
+        if (renamed.size) {
+            previewBody.querySelectorAll('a[href^="#"]').forEach((a) => {
+                const target = renamed.get(a.getAttribute('href').slice(1));
+                if (target) a.setAttribute('href', '#' + target);
+            });
+        }
+    }
+
     function buildToc() {
         const headings = Array.from(previewBody.querySelectorAll('h1, h2, h3, h4, h5, h6'))
             .filter((h) => !h.closest('section.footnotes'));
@@ -832,7 +867,8 @@ just start typing :3`;
             return;
         }
 
-        const usedIds = new Set();
+        const usedIds = new Set(pageIds);
+        previewBody.querySelectorAll('[id]').forEach((el) => usedIds.add(el.id));
         headings.forEach((heading, index) => {
             const text = heading.textContent.trim();
             if (!text) return;
@@ -855,7 +891,9 @@ just start typing :3`;
             btn.addEventListener('click', () => {
                 if (!wide.matches) closeContentsPanel(false);
                 if (editorContainer.dataset.mode === 'markdown') {
-                    scrollEditorToOffset(sourceOffsets[index] ?? 0);
+                    const offset = sourceOffsets[index];
+                    if (offset === undefined) console.warn(`meowmd: no source heading for "${text}"`);
+                    else scrollEditorToOffset(offset);
                     input.focus({ preventScroll: true });
                 } else {
                     preview.focus({ preventScroll: true });
@@ -908,7 +946,7 @@ just start typing :3`;
         if (editorContainer.dataset.mode !== 'markdown') readingPosition = previewPlace();
         editorContainer.dataset.mode = mode;
         const wasHidden = widthWrap.hidden;
-        widthWrap.hidden = mode === 'markdown';
+        syncWidthSteps();
         if (wasHidden && !widthWrap.hidden) initTabs(document);
         if (highlightPending && mode !== 'preview') renderEditorHighlight();
         if (mode !== 'markdown') restorePreviewPlace(readingPosition);
@@ -921,11 +959,43 @@ just start typing :3`;
     /* ---------- preview text width ---------- */
     const storedWidth = storage.get('meowmd_width');
     let widthStep = storedWidth === '65' || storedWidth === '90' ? storedWidth : 'now';
+    let widthStateKey = '';
+    function remPx(rem) {
+        const root = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+        return rem * root;
+    }
+    function syncWidthSteps() {
+        const limit = remPx(43);
+        const pane = previewPane.clientWidth;
+        const prose = previewBody.clientWidth;
+        const normal = Math.min(limit, prose);
+        const measureOf = (step) => {
+            const pct = step === '65' ? 65 : step === '90' ? 90 : 0;
+            return Math.min(Math.max(limit, pane * pct / 100), prose);
+        };
+        const shown = new Set(['now']);
+        if (measureOf('65') > normal + 0.5) shown.add('65');
+        const after65 = shown.has('65') ? measureOf('65') : normal;
+        if (measureOf('90') > after65 + 0.5) shown.add('90');
+        widthBtns.forEach((btn) => {
+            btn.hidden = !shown.has(btn.dataset.width);
+        });
+        const effective = shown.has(widthStep) ? widthStep : 'now';
+        const boxShown = shown.size > 1 && editorContainer.dataset.mode !== 'markdown';
+        widthWrap.hidden = !boxShown;
+        if (effective === 'now') delete document.documentElement.dataset.width;
+        else document.documentElement.dataset.width = effective;
+        widthBtns.forEach((btn) => btn.classList.toggle('active', btn.dataset.width === effective));
+        const key = [...shown].join(',') + '|' + effective + '|' + boxShown;
+        if (key !== widthStateKey) {
+            widthStateKey = key;
+            initTabs(document);
+        }
+    }
     function setWidth(step, keepPlace) {
         const place = keepPlace && editorContainer.dataset.mode !== 'markdown' ? previewPlace() : null;
-        if (step === 'now') delete document.documentElement.dataset.width;
-        else document.documentElement.dataset.width = step;
-        widthBtns.forEach(btn => btn.classList.toggle('active', btn.dataset.width === step));
+        widthStep = step;
+        syncWidthSteps();
         restorePreviewPlace(place);
         updateTocActive();
     }
@@ -934,6 +1004,29 @@ just start typing :3`;
         storage.set('meowmd_width', widthStep);
         setWidth(widthStep, true);
     }));
+    (() => {
+        const wrap = widthBtns[0].closest('.tabs-boxed-wrap');
+        wrap.addEventListener('keydown', (e) => {
+            const live = widthBtns.filter((btn) => !btn.hidden);
+            const i = live.indexOf(document.activeElement);
+            if (i < 0) return;
+            const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 1, ArrowUp: -1, Home: -i, End: live.length - 1 - i }[e.key];
+            if (step === undefined) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            const next = live[(i + step + live.length) % live.length];
+            next.focus();
+            next.click();
+        }, { capture: true });
+    })();
+    let widthSyncFrame = 0;
+    new ResizeObserver(() => {
+        if (widthSyncFrame) return;
+        widthSyncFrame = requestAnimationFrame(() => {
+            widthSyncFrame = 0;
+            syncWidthSteps();
+        });
+    }).observe(previewPane);
     $('#startWriting').addEventListener('click', () => {
         if (editorContainer.dataset.mode === 'preview') markdownMode.click();
         input.focus();
@@ -987,13 +1080,7 @@ just start typing :3`;
         e.preventDefault();
         setDropCue(false);
         const files = Array.from(e.dataTransfer.files || []);
-        if (!e.target.closest('.editor-shell')) {
-            if (files.length) {
-                // PLACEHOLDER(copy)
-                showToast('warning', 'ignored', 'only markdown files open here');
-            }
-            return;
-        }
+        if (!files.length) return;
         if (files.length !== 1) {
             // PLACEHOLDER(copy)
             showToast('warning', 'ignored', 'drop one file at a time');
@@ -1003,6 +1090,11 @@ just start typing :3`;
         if (!/\.(md|markdown)$/i.test(file.name)) {
             // PLACEHOLDER(copy)
             showToast('warning', 'ignored', 'only markdown files open here');
+            return;
+        }
+        if (!e.target.closest('.editor-shell')) {
+            // PLACEHOLDER(copy)
+            showToast('warning', 'ignored', 'drop it on the editor');
             return;
         }
         const reader = new FileReader();
@@ -1017,19 +1109,6 @@ just start typing :3`;
     });
 
     /* ---------- task lists ---------- */
-    function taskListLineIndexes(md) {
-        const lines = md.split('\n');
-        const indexes = [];
-        let inFence = false;
-        lines.forEach((line, i) => {
-            if (/^\s*(```|~~~)/.test(line)) {
-                inFence = !inFence;
-                return;
-            }
-            if (!inFence && /^\s*(?:>\s*)*(?:[-*+]|\d+\.)\s+\[[ xX]\]/.test(line)) indexes.push(i);
-        });
-        return indexes;
-    }
     function wireTaskLists() {
         const indexes = taskListLineIndexes(input.value);
         previewBody.querySelectorAll('input[type="checkbox"]').forEach((box, i) => {
@@ -1079,9 +1158,16 @@ just start typing :3`;
     preview.addEventListener('scroll', handleScrollSync, { passive: true });
 
     /* ---------- resizer ---------- */
+    function actualSplit() {
+        const rect = editorContainer.getBoundingClientRect();
+        if (!rect.width) return Number(resizer.getAttribute('aria-valuenow')) || 50;
+        const margin = parseFloat(getComputedStyle(inputPane).marginLeft) || 0;
+        return (inputPane.offsetWidth + margin) / rect.width * 100;
+    }
     function setSplit(percent) {
         const value = Math.max(20, Math.min(80, percent));
         editorContainer.style.setProperty('--split', value + '%');
+        editorContainer.dataset.splitCustom = '';
         if (!narrow.matches) resizer.setAttribute('aria-valuenow', String(Math.round(value)));
     }
     function setSplitY(percent) {
@@ -1127,8 +1213,8 @@ just start typing :3`;
         const forward = stacked ? 'ArrowDown' : 'ArrowRight';
         if (e.key !== back && e.key !== forward) return;
         e.preventDefault();
-        const now = Number(resizer.getAttribute('aria-valuenow')) || 50;
-        const next = now + (e.key === forward ? 2 : -2);
+        const now = actualSplit();
+        const next = Math.round(now) + (e.key === forward ? 2 : -2);
         if (stacked) setSplitY(next); else setSplit(next);
         persistSplit();
     });
@@ -1162,6 +1248,7 @@ just start typing :3`;
     let mermaidInitializedTheme = null;
     const mermaidCache = new Map();      // theme+source -> sanitized svg
     const mermaidInflight = new Map();   // theme+source -> Promise<sanitized svg>
+    const mermaidFailed = new Map();     // source -> error text (one notice, one toast per text)
 
     function mermaidTheme() {
         return document.documentElement.dataset.theme === 'light' ? 'default' : 'dark';
@@ -1178,7 +1265,6 @@ just start typing :3`;
             s.src = 'vendor/mermaid.min.js';
             s.onload = () => resolve(window.mermaid);
             s.onerror = () => {
-                mermaidLoading = null;
                 reject(new Error('mermaid failed to load'));
             };
             document.head.appendChild(s);
@@ -1231,17 +1317,48 @@ just start typing :3`;
         initScrollFade();
     }
 
+    function showMermaidError(content, text, toast) {
+        content.querySelector('.mermaid-diagram')?.remove();
+        const pre = content.querySelector('pre');
+        if (pre) pre.hidden = false;
+        content.classList.remove('mermaid-rendered');
+        content.classList.add('mermaid-failed');
+        let message = content.querySelector('.mermaid-error');
+        if (!message) {
+            message = document.createElement('div');
+            message.className = 'mermaid-error';
+            message.setAttribute('role', 'status');
+            content.insertBefore(message, pre);
+        }
+        const label = document.createElement('span');
+        // PLACEHOLDER(copy)
+        label.textContent = 'diagram unavailable';
+        const detail = document.createElement('code');
+        detail.textContent = text || '';
+        message.replaceChildren(label, detail);
+        if (toast) {
+            // PLACEHOLDER(copy)
+            showToast('danger', 'diagram unavailable', 'showing the source');
+        }
+    }
+
     async function renderMermaidBlock(block) {
         const content = block.querySelector('.code-content');
-        const source = (content && content.dataset.raw) || '';
+        if (!content) return;
+        const source = content.dataset.raw || '';
         if (!source.trim()) return;
         const key = mermaidKey(source);
+        if (mermaidFailed.has(source)) {
+            showMermaidError(content, mermaidFailed.get(source), false);
+            return;
+        }
         if (mermaidCache.has(key)) {
             mountMermaid(content, mermaidCache.get(key));
             return;
         }
         let inflight = mermaidInflight.get(key);
         if (!inflight) {
+            const themeKey = key;
             inflight = ensureMermaidInitialized()
                 .then((m) => m.render('mmd-' + hashString(source), source))
                 .then(({ svg }) => DOMPurify.sanitize(svg, {
@@ -1249,39 +1366,33 @@ just start typing :3`;
                     FORBID_TAGS: ['script', 'foreignObject'],
                 }))
                 .then((clean) => {
-                    mermaidCache.set(key, clean);
-                    mermaidInflight.delete(key);
+                    mermaidCache.set(themeKey, clean);
+                    mermaidInflight.delete(themeKey);
                     return clean;
                 }, (err) => {
-                    mermaidInflight.delete(key);
+                    mermaidInflight.delete(themeKey);
                     throw err;
                 });
-            mermaidInflight.set(key, inflight);
+            mermaidInflight.set(themeKey, inflight);
         }
         try {
             const svg = await inflight;
-            if (content.isConnected && key === mermaidKey(source)) mountMermaid(content, svg);
-        } catch (err) {
-            if (!content.isConnected || key !== mermaidKey(source)) return;
-            content.querySelector('.mermaid-diagram')?.remove();
-            content.querySelector('pre').hidden = false;
-            content.classList.remove('mermaid-rendered');
-            content.classList.add('mermaid-failed');
-            let message = content.querySelector('.mermaid-error');
-            if (!message) {
-                message = document.createElement('div');
-                message.className = 'mermaid-error';
-                message.setAttribute('role', 'status');
-                content.insertBefore(message, content.querySelector('pre'));
+            if (!content.isConnected) return;
+            if (key !== mermaidKey(source)) {
+                renderMermaidBlock(block);
+                return;
             }
-            const label = document.createElement('span');
-            // PLACEHOLDER(copy)
-            label.textContent = 'diagram unavailable';
-            const detail = document.createElement('code');
-            detail.textContent = err && err.message ? err.message : '';
-            message.replaceChildren(label, detail);
-            // PLACEHOLDER(copy)
-            showToast('danger', 'diagram unavailable', 'showing the source');
+            mountMermaid(content, svg);
+        } catch (err) {
+            if (!content.isConnected) return;
+            if (key !== mermaidKey(source)) {
+                renderMermaidBlock(block);
+                return;
+            }
+            const first = !mermaidFailed.has(source);
+            const text = err && err.message ? err.message : '';
+            mermaidFailed.set(source, text);
+            showMermaidError(content, text, first);
         }
     }
 
@@ -1297,7 +1408,7 @@ just start typing :3`;
     }
 
     function renderMermaidOnThemeChange() {
-        if (mermaidInitializedTheme === null && !mermaidCache.size) return;
+        if (mermaidInitializedTheme === null && !mermaidCache.size && !mermaidInflight.size) return;
         mermaidInitializedTheme = null;
         renderMermaidBlocks();
     }
