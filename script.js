@@ -2,7 +2,9 @@ import { showToast, initSidebar, initCodeCopy, initTables, initScrollFade, initT
 import {
     resolveTab, saveDocument as persistDocument, touchTabLease, releaseLease, backfillMtimes,
 } from './store.js';
-import { neutralizeMathml, sourceHeadingOffsets, taskListLineIndexes } from './markdown.js';
+import { sourceHeadingOffsets } from './markdown.js';
+import { initTyping } from './typing.js';
+import { difference } from './session.js';
 
 (() => {
     'use strict';
@@ -139,7 +141,7 @@ just start typing :3`;
     function saveDocument() {
         const result = persistDocument({
             storage, session, win: winStore, state: tab,
-            text: input.value, title: titleInput.value, now: Date.now(),
+            text: typing?.text ?? input.value, title: titleInput.value, now: Date.now(),
             token: tabToken, makeId: makeTabId,
         });
         tab = result.state;
@@ -177,45 +179,72 @@ just start typing :3`;
         document.title = headingText ? `${headingText} - meowmd` : 'meowmd - a tiny markdown viewer + editor';
     }
 
-    function updateWordCount() {
+    let counted = '';
+    let words = 0;
+    let countPending = false;
+    function scheduleCount(change) {
+        if (!wordCountEl || countPending) return;
+        const text = typing?.text ?? input.value;
+        if (text.length < 512 * 1024) return updateWordCount(change);
+        // Only reuse the patch if no other key landed before paint.
+        countPending = true;
+        requestAnimationFrame(() => setTimeout(() => {
+            countPending = false;
+            updateWordCount(text === typing?.text ? change : null);
+        }));
+    }
+    function updateWordCount(change) {
         if (!wordCountEl) return;
-        const text = input.value;
-        const words = (text.trim().match(/\S+/g) || []).length;
+        const text = typing?.text ?? input.value;
+        const { at, end } = change || difference(counted, text);
+        // Only runs touching the edit can split or join. One character on each
+        // side counts the same cut-off runs before and after the change.
+        const start = Math.max(0, at - 1);
+        const runs = (part) => part.match(/\S+/g)?.length || 0;
+        words += runs(text.slice(start, end + 1 + text.length - counted.length)) - runs(counted.slice(start, end + 1));
+        counted = text;
         const chars = text.length;
         wordCountEl.textContent = `${words} ${words === 1 ? 'word' : 'words'} · ${chars} ${chars === 1 ? 'char' : 'chars'}`;
     }
 
+    let typing = null;
     let autosaveTimer = null;
-    function flushAutosave() {
+    function flushAutosave(leaving = false) {
+        if (leaving) typing?.flush();
         clearTimeout(autosaveTimer);
         autosaveTimer = null;
         if (dirty) saveDocument();
     }
     let renderTimer = null;
+    // Colouring the source takes longer than a key press may, so it waits longer
+    // while the typing is in the preview.
     function scheduleRender() {
         clearTimeout(renderTimer);
-        const delay = input.value.length > 200000 ? 400 : 150;
+        const delay = typing?.open ? 1000 : input.value.length > 200000 ? 400 : 150;
         renderTimer = setTimeout(() => {
             renderTimer = null;
             renderPreview();
             renderEditorHighlight();
             syncEditorHighlightScroll();
-            updateWordCount();
         }, delay);
     }
-    input.addEventListener('input', () => {
+    function textChanged(change) {
         dirty = true;
         markEditorStale();
-        updateWordCount();
+        scheduleCount(change);
         scheduleRender();
         clearTimeout(autosaveTimer);
         autosaveTimer = setTimeout(() => {
             autosaveTimer = null;
             if (dirty) saveDocument();
         }, 800);
+    }
+    window.addEventListener('beforeunload', (e) => {
+        flushAutosave(true);
+        if (dirty) e.preventDefault();
     });
     window.addEventListener('pagehide', (e) => {
-        flushAutosave();
+        flushAutosave(true);
         if (!e.persisted) {
             clearInterval(leaseTimer);
             releaseLease(storage, tab.id, tabToken);
@@ -228,37 +257,18 @@ just start typing :3`;
         if (document.visibilityState === 'hidden') flushAutosave();
     });
 
-    function focusForEdit() {
-        if (editorContainer.dataset.mode !== 'preview' || document.activeElement === input) {
-            input.focus({ preventScroll: true });
-            return null;
-        }
-        const pane = $('#inputPane');
-        const previous = pane.getAttribute('style');
-        pane.style.cssText = 'display:block;position:fixed;left:-9999px;top:0;width:240px;height:200px;';
-        input.focus({ preventScroll: true });
-        return () => {
-            if (previous === null) pane.removeAttribute('style');
-            else pane.setAttribute('style', previous);
-        };
-    }
-    function replaceRange(text, start, end, selStart, selEnd) {
-        const restore = focusForEdit();
-        input.setSelectionRange(start, end);
-        let inserted = false;
-        try {
-            inserted = document.execCommand('insertText', false, text);
-        } catch { inserted = false; }
-        if (!inserted) {
-            input.setRangeText(text, start, end, 'end');
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-        input.setSelectionRange(selStart, selEnd);
-        if (restore) restore(); else input.focus();
-        return inserted;
+    // What the preview, a shortcut or a dropped file changes, in the editor. Undo
+    // is typing.js's: the browser's own knows nothing of these.
+    function writeEditor({ at, end, text }) {
+        const { scrollTop } = input;
+        input.setRangeText(text, at, end, 'preserve');
+        input.scrollTop = scrollTop;
+        textChanged({ at, end });
     }
     function setInputRange(text, start, end, selStart, selEnd) {
-        replaceRange(text, start, end, selStart, selEnd);
+        typing.replace(start, end, text, selStart, selEnd);
+        input.setSelectionRange(selStart, selEnd);
+        if (editorContainer.dataset.mode !== 'preview') input.focus();
     }
 
     function wrapSelection(before, after, placeholder) {
@@ -429,13 +439,13 @@ just start typing :3`;
     }
 
     function processCodeBlocks(html) {
-        return html.replace(/<pre><code(?: class="language-([\w+#.-]+)")?>([\s\S]*?)<\/code><\/pre>/g,
-            (match, lang, codeHtml) => {
+        return html.replace(/<pre( data-piece="[\w:-]+")?><code(?: class="language-([\w+#.-]+)")?>([\s\S]*?)<\/code><\/pre>/g,
+            (match, piece, lang, codeHtml) => {
                 const language = normalizeLanguage(lang);
                 const raw = decodeHtml(codeHtml);
                 const text = escapeHtml(raw);
                 const collapsed = collapsedBlocks.has(raw);
-                return `<div class="code-block">
+                return `<div class="code-block"${piece || ''}>
                     <button class="code-head" type="button" aria-expanded="${!collapsed}"
                         aria-label="${collapsed ? 'expand' : 'collapse'} code block (${language})">
                         <svg class="collapse-arrow" aria-hidden="true"><use href="#i-chevron-down"/></svg>
@@ -489,39 +499,73 @@ just start typing :3`;
         });
     }
 
+    const safeHtml = (html) => processCodeBlocks(DOMPurify.sanitize(html, { FORBID_TAGS: FORBIDDEN_TAGS, FORBID_ATTR: ['style'] }));
+
     function renderPreview() {
-        const markdown = neutralizeMathml(input.value);
         if (typeof marked === 'undefined' || typeof DOMPurify === 'undefined') {
             previewBody.innerHTML = '<p>editor libraries failed to load. hard refresh?</p>';
             return;
         }
-        let html;
         try {
-            html = marked.parse(markdown);
+            typing.render();
         } catch (err) {
+            console.error(err);
+            typing = startTyping();
             previewBody.innerHTML = '<p>could not parse markdown.</p>';
-            return;
         }
-        previewBody.innerHTML = processCodeBlocks(DOMPurify.sanitize(html, { FORBID_TAGS: FORBIDDEN_TAGS, FORBID_ATTR: ['style'] }));
-        protectPageIds();
-        $('#emptyPreview').hidden = markdown.trim() !== '';
-        wrapTables(previewBody);
-        initTables();
-        previewBody.querySelectorAll('.table-wrap, pre').forEach(enableScroll);
-        initScrollFade();
+        syncEmptyNote();
+    }
+
+    function syncEmptyNote() {
+        $('#emptyPreview').hidden = input.value.trim() !== '';
+    }
+
+    // Finishes new blocks before they come into the page.
+    function dressBlocks(root) {
+        wrapTables(root);
+        root.querySelectorAll('.table-wrap, pre').forEach(enableScroll);
         if (window.Prism) {
-            previewBody.querySelectorAll('pre code[class*="language-"]').forEach((block) => {
+            root.querySelectorAll('pre code[class*="language-"]').forEach((block) => {
                 if (block.classList.contains('language-mermaid')) return;
                 Prism.highlightElement(block);
             });
         }
-        buildCallouts(previewBody);
+        buildCallouts(root);
+    }
+
+    function blocksDrawn(blocks) {
+        protectPageIds();
+        initTables();
+        initScrollFade();
+        renderMermaidBlocks(blocks);
+        initCodeCopy();
+        if (outlined) scheduleOutline(); else drawOutline();
+    }
+
+    // The contents follow the typing once it rests: a key press has no time for them.
+    let outlineTimer = 0;
+    let outlined = false;
+    function scheduleOutline() {
+        clearTimeout(outlineTimer);
+        outlineTimer = setTimeout(drawOutline, typing.open ? 300 : 50);
+    }
+    function drawOutline() {
+        outlined = true;
+        outlineTimer = 0;
         buildToc();
         updateDocumentTitle();
-        wireTaskLists();
-        renderMermaidBlocks();
-        initCodeCopy();
     }
+
+    const startTyping = () => initTyping({
+        marked: window.marked, input, preview, body: previewBody, safeHtml,
+        dress: dressBlocks,
+        onDrawn: blocksDrawn,
+        onText: writeEditor,
+        onTyped(kind) {
+            syncEmptyNote();
+            if (kind === 'head' || outlineTimer) scheduleOutline();
+        },
+    });
 
     function buildCallouts(root) {
         const types = {
@@ -534,7 +578,8 @@ just start typing :3`;
         root.querySelectorAll('blockquote').forEach((bq) => {
             const first = bq.firstElementChild;
             if (!first || first.tagName !== 'P') return;
-            const textNode = first.firstChild;
+            const own = first.firstElementChild?.matches('[data-piece]') ? first.firstElementChild : first;
+            const textNode = own.firstChild;
             if (!textNode || textNode.nodeType !== Node.TEXT_NODE) return;
             const m = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i.exec(textNode.textContent);
             if (!m) return;
@@ -544,7 +589,6 @@ just start typing :3`;
                 textNode.textContent = rest;
             } else {
                 textNode.remove();
-                if (!first.childNodes.length) first.remove();
             }
             const callout = document.createElement('div');
             callout.className = `callout callout-${semantic}`;
@@ -736,7 +780,7 @@ just start typing :3`;
             && preview.scrollTop + preview.clientHeight >= preview.scrollHeight - 2;
         const active = atBottom
             ? tocItems[tocItems.length - 1]
-            : tocItems.findLast(item => item.el.getBoundingClientRect().top <= top);
+            : tocItems.findLast(item => item.el.getBoundingClientRect().top <= top) || tocItems[0];
         const current = tocContent.querySelector('.nav-item.active');
         if (current === active?.link) return;
         if (current) {
@@ -854,11 +898,13 @@ just start typing :3`;
         }
     }
 
+    const slugged = new WeakSet();
     function buildToc() {
         const headings = Array.from(previewBody.querySelectorAll('h1, h2, h3, h4, h5, h6'))
             .filter((h) => !h.closest('section.footnotes'));
         const items = [];
-        const sourceOffsets = sourceHeadingOffsets(input.value);
+        // A heading that stayed on the page is named anew, as a reload would.
+        headings.forEach((h) => { if (slugged.has(h)) h.removeAttribute('id'); });
 
         tocItems = items;
         if (headings.length === 0) {
@@ -878,6 +924,7 @@ just start typing :3`;
                 let n = 1;
                 while (usedIds.has(id)) id = `${base}-${n++}`;
                 heading.id = id;
+                slugged.add(heading);
             }
             usedIds.add(heading.id);
             const level = parseInt(heading.tagName.charAt(1), 10);
@@ -891,7 +938,7 @@ just start typing :3`;
             btn.addEventListener('click', () => {
                 if (!wide.matches) closeContentsPanel(false);
                 if (editorContainer.dataset.mode === 'markdown') {
-                    const offset = sourceOffsets[index];
+                    const offset = sourceHeadingOffsets(input.value)[index];
                     if (offset === undefined) console.warn(`meowmd: no source heading for "${text}"`);
                     else scrollEditorToOffset(offset);
                     input.focus({ preventScroll: true });
@@ -1101,33 +1148,13 @@ just start typing :3`;
         reader.onload = () => {
             if (typeof reader.result !== 'string') return;
             if (input.value.trim() !== '' && !window.confirm('replace the current document with this file?')) return;
-            replaceRange(reader.result, 0, input.value.length, reader.result.length, reader.result.length);
+            const text = reader.result.replace(/\r\n?/g, '\n');
+            setInputRange(text, 0, input.value.length, text.length, text.length);
             titleInput.value = file.name.replace(/\.(md|markdown)$/i, '');
             titleInput.dispatchEvent(new Event('input'));
         };
         reader.readAsText(file);
     });
-
-    /* ---------- task lists ---------- */
-    function wireTaskLists() {
-        const indexes = taskListLineIndexes(input.value);
-        previewBody.querySelectorAll('input[type="checkbox"]').forEach((box, i) => {
-            const lineIdx = indexes[i];
-            if (lineIdx === undefined) return;
-            box.disabled = false;
-            box.removeAttribute('disabled');
-            box.addEventListener('click', () => {
-                const lines = input.value.split('\n');
-                const line = lines[lineIdx];
-                const match = /\[[ xX]\]/.exec(line);
-                if (!match) return;
-                let lineStart = 0;
-                for (let k = 0; k < lineIdx; k++) lineStart += lines[k].length + 1;
-                const at = lineStart + match.index + 1;
-                replaceRange(box.checked ? 'x' : ' ', at, at + 1, at + 1, at + 1);
-            });
-        });
-    }
 
     /* ---------- scroll sync ---------- */
     let scrollSyncActive = storage.get('meowmd_scrollsync') === 'on';
@@ -1396,15 +1423,12 @@ just start typing :3`;
         }
     }
 
-    function renderMermaidBlocks() {
-        let found = false;
-        previewBody.querySelectorAll('.code-block').forEach((block) => {
+    function renderMermaidBlocks(within = [previewBody]) {
+        const blocks = within.flatMap((el) => [...(el.matches('.code-block') ? [el] : []), ...el.querySelectorAll('.code-block')]);
+        blocks.forEach((block) => {
             const label = block.querySelector('.language-label');
-            if (!label || label.textContent.trim().toLowerCase() !== 'mermaid') return;
-            found = true;
-            renderMermaidBlock(block);
+            if (label?.textContent.trim().toLowerCase() === 'mermaid') renderMermaidBlock(block);
         });
-        return found;
     }
 
     function renderMermaidOnThemeChange() {
@@ -1423,7 +1447,10 @@ just start typing :3`;
     const initialMode = modeBtns.find(btn => btn.dataset.mode === savedMode)
         || modeBtns.find(btn => btn.dataset.mode === (narrow.matches ? 'preview' : 'split'));
     (initialMode || $('.tab-box.active')).click();
+    if (window.marked && window.DOMPurify) typing = startTyping();
     renderPreview();
     renderEditorHighlight();
     updateWordCount();
+    input.addEventListener('input', (e) => { if (!e.isComposing) textChanged(); });
+    input.addEventListener('compositionend', () => textChanged());
 })();

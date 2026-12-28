@@ -309,6 +309,45 @@ html[data-width="90"] .preview-content .prose { --measure: max(43rem, 90cqi); }
 }
 .prose sup a[data-footnote-ref], .prose a[data-footnote-backref] { margin-inline-start: var(--space-1); }
 .prose input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
+/* The open piece breaks its lines where the closed one does; its spaces count. */
+.prose .piece-open { outline: none; box-shadow: none; white-space: pre-wrap; caret-color: var(--text); }
+/* Pictures are blocks: a space kept between two would be a line of its own. */
+.prose .piece-open:has(img) { white-space: normal; }
+.prose .piece-open code { white-space: pre-wrap; }
+.prose .table-wrap :is(thead th .piece-open, td .piece-open code) { white-space: pre; }
+@media (max-width: 720px) { .prose .table-wrap thead th .piece-open { white-space: pre-wrap; } }
+.prose :is(p, h1, h2, h3, h4, h5, h6):has(> .piece-open), .prose li > .piece-open {
+  border-radius: 2px;
+  outline: 2px solid var(--accent-line);
+  outline-offset: var(--space-1);
+}
+.prose .table-wrap :is(th, td):has(.piece-open) { box-shadow: inset 0 0 0 2px var(--accent-line); }
+.piece-open br:only-child { display: inline-block; }
+.piece-away { display: none !important; }
+.piece-source {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--measure);
+  min-width: 10rem;
+  margin-inline: auto;
+  padding: var(--space-3) var(--space-4);
+  resize: none;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--r-1);
+  background: var(--well);
+  color: var(--text);
+  font: 400 var(--t-2)/1.65 var(--font-mono);
+  tab-size: 4;
+  overflow-wrap: anywhere;
+  outline: 2px solid var(--accent-line);
+}
+.prose [role="group"]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; border-radius: 2px; }
+.popover:is(.link-field, .link-bubble) { position: fixed; z-index: 120; max-width: min(24rem, 100% - var(--space-4)); padding: var(--space-2); }
+.link-field .input { width: 20rem; max-width: 100%; }
+.link-bubble { padding: var(--space-3); color: var(--accent-text); overflow-wrap: anywhere; }
+.preview-content::after { content: ""; display: block; height: var(--covered, 0px); }
 .scroll-to-top-wrap { position: fixed; bottom: var(--space-5); right: var(--gutter); z-index: 5; }
 .scroll-to-top { position: static; }
 .scroll-to-top:not(.visible) { visibility: hidden; }
