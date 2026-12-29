@@ -3,10 +3,12 @@
 // is then drawn from what was written.
 
 import { htmlOf, pieceHtml, TEXT_KINDS } from './pieces.js';
+import { placeOf } from './edits.js';
 import { Session, difference } from './session.js';
 import { emit, look, marksAt } from './units.js';
 
 const CONTAINER = 'li, blockquote, .callout-body';
+const BLOCK = 'p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, .callout, .table-wrap, .code-block';
 // What a screen reader calls the open piece.
 const NAMES = {
     para: 'paragraph', head: 'heading', item: 'list item', cell: 'table cell',
@@ -22,13 +24,12 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
     const entity = document.createElement('textarea');
     let desk = null;
     let shown = [];
-    let shownSource = '';
     let shownNotes = null;
     let noteNodes = [];
     let host = null;            // the element of the open piece
     let field = null;           // { area, range, hidden }: a source opened in place
     let draft = null;           // the element of a piece not in the source yet
-    let word = null;            // { el, take }: what an input method is still writing
+    let word = null;            // { el, take, text }: what an input method is still writing
     let pressing = null;        // where the pointer went down
     let touch = false;
     let busy = false;           // focus moves on our own account
@@ -50,15 +51,14 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
     }
 
     function build(chunks) {
-        const names = chunks.map((_, n) => `${secret}-${n}`);
-        chunks.forEach((chunk, n) => {
+        chunks.forEach((chunk) => {
             // Each block is read alone: a stray closing tag in raw html cannot
             // close the wrapper of the block beside it or hide its text.
             const box = document.createElement('div');
-            box.innerHTML = safeHtml(htmlOf(marked, chunk.tokens, chunk.leaves, names[n]));
+            box.innerHTML = safeHtml(chunk.html);
             for (const el of box.querySelectorAll('[data-piece], [data-box]')) {
                 const [of, k] = (el.dataset.piece || el.dataset.box).split(':');
-                const leaf = of === names[n] ? chunk.leaves[k] : null;
+                const leaf = of === secret ? chunk.leaves[k] : null;
                 const isBox = !!el.dataset.box;
                 delete el.dataset.box;
                 delete el.dataset.piece;
@@ -88,7 +88,33 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
     }
     function synced() {
         shown = desk.doc.chunks;
-        shownSource = desk.doc.source;
+    }
+
+    // A change can read all of the document again and leave most of it as it
+    // was. What looks the same stays the same elements: one the reader is
+    // pressing gets its click, and what they opened stays open.
+    function keep(gone, fresh) {
+        const places = new Map();
+        gone.forEach((chunk, n) => {
+            if (chunk.html) places.set(chunk.html, [...(places.get(chunk.html) || []), n]);
+        });
+        const kept = new Set();
+        let from = 0;
+        for (const chunk of fresh) {
+            chunk.html = htmlOf(marked, chunk.tokens, chunk.leaves, secret);
+            const n = places.get(chunk.html)?.find((place) => place >= from);
+            if (n === undefined || gone[n].leaves.length !== chunk.leaves.length) continue;
+            from = n + 1;
+            take(chunk, gone[n]);
+            kept.add(gone[n]).add(chunk);
+        }
+        return kept;
+    }
+    // `now` goes on with the elements of `was`.
+    function take(now, was) {
+        now.nodes = was.nodes;
+        for (const node of now.nodes) chunkOf.set(node, now);
+        now.leaves.forEach((leaf, k) => bindLeaf(leaf, was.leaves[k]));
     }
 
     // Brings the page to the document. Blocks that did not change keep their elements.
@@ -101,7 +127,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
             }
         }
         if (!unread) return;
-        [shown, shownSource, shownNotes, noteNodes] = [[], desk.doc.source, null, []];
+        [shown, shownNotes, noteNodes] = [[], null, []];
         onUnread();
     }
     function paint() {
@@ -109,24 +135,41 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         const { gone, fresh, rest } = changed();
         const { notes } = desk.doc;
         if (!gone.length && !fresh.length && notes === shownNotes) return synced();
-        build(fresh);
-        keepPictures(gone, fresh);
-        const next = rest.find((chunk) => chunk.nodes.length)?.nodes[0] || noteNodes[0] || null;
+        const kept = keep(gone, fresh);
+        const [old, made] = [gone, fresh].map((chunks) => chunks.filter((chunk) => !kept.has(chunk)));
+        build(made);
+        keepPictures(old, made);
+        keepOpen(old, made);
+        let next = rest.find((chunk) => chunk.nodes.length)?.nodes[0] || noteNodes[0] || null;
         // Taking out the element with the focus is not leaving it.
         busy = true;
-        for (const chunk of fresh) for (const node of chunk.nodes) body.insertBefore(node, next);
-        for (const chunk of gone) for (const node of chunk.nodes) node.remove();
+        for (const chunk of [...fresh].reverse()) {
+            if (!kept.has(chunk)) for (const node of chunk.nodes) body.insertBefore(node, next);
+            next = chunk.nodes[0] || next;
+        }
+        for (const chunk of old) for (const node of chunk.nodes) node.remove();
         busy = false;
         if (notes !== shownNotes) showNotes(notes);
         synced();
-        onDrawn(fresh.flatMap((chunk) => chunk.nodes).filter((node) => node.nodeType === 1));
+        onDrawn(made.flatMap((chunk) => chunk.nodes).filter((node) => node.nodeType === 1));
+    }
+
+    const within = (chunks, selector) => chunks.flatMap((chunk) => chunk.nodes)
+        .flatMap((node) => (node.nodeType === 1 ? [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)] : []));
+
+    function keepOpen(gone, fresh) {
+        const old = within(gone, 'details');
+        const name = (details) => details.querySelector('summary')?.textContent;
+        for (const details of within(fresh, 'details')) {
+            const n = old.findIndex((other) => name(other) === name(details));
+            if (n !== -1) details.open = old.splice(n, 1)[0].open;
+        }
     }
 
     // A picture drawn again is empty until it has loaded, and the page jumps.
     function keepPictures(gone, fresh) {
-        const pictures = (chunks) => chunks.flatMap((chunk) => chunk.nodes).flatMap((node) => (node.nodeType === 1 ? [...node.querySelectorAll('img')] : []));
-        const old = pictures(gone);
-        for (const img of pictures(fresh)) {
+        const old = within(gone, 'img');
+        for (const img of within(fresh, 'img')) {
             const n = old.findIndex((other) => other.src === img.src && other.alt === img.alt && other.title === img.title);
             if (n === -1) continue;
             const [was] = old.splice(n, 1);
@@ -160,16 +203,10 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         if (!fits && host && !draft && !look(desk.slot.units).length) {
             const drawn = shown.flatMap((chunk) => chunk.leaves).filter((leaf) => desk.slot.leaf || leaf.el !== host);
             desk.leaves().forEach((leaf, n) => bindLeaf(leaf, drawn[n]));
-            shownSource = desk.doc.source;
             return;
         }
         if (!fits) return show();
-        gone.forEach((chunk, n) => {
-            const now = fresh[n];
-            now.nodes = chunk.nodes;
-            for (const node of now.nodes) chunkOf.set(node, now);
-            now.leaves.forEach((leaf, k) => bindLeaf(leaf, chunk.leaves[k]));
-        });
+        gone.forEach((chunk, n) => take(fresh[n], chunk));
         synced();
     }
 
@@ -180,7 +217,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
     }
 
     function redraw(chunk) {
-        shown = shown.map((other) => (other === chunk ? { ...chunk } : other));
+        shown = shown.map((other) => (other === chunk ? { ...chunk, html: null } : other));
         show();
     }
 
@@ -215,8 +252,9 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
                 pairs.set(mark, el);
             }
         }
-        // The first drawing is the page's own: its pictures are loaded.
-        for (const [n, unit] of a.entries()) if (unit.atom) unit.el ||= b[n].el;
+        // The first drawing is the page's own: its pictures are loaded. The number
+        // of a footnote is the last one's.
+        for (const [n, unit] of a.entries()) if (unit.atom && (!unit.el || b[n].el.tagName === 'SUP')) unit.el = b[n].el;
         for (const [mark, el] of pairs) mark.el ||= el.cloneNode(false);
         return true;
     }
@@ -266,7 +304,8 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
                 flush();
                 if (open) unit.el.contentEditable = 'false';
                 else unit.el.removeAttribute('contenteditable');
-                parent.append(unit.el);
+                // A number can come from another drawing: `morph` would take it apart.
+                parent.append(unit.el.tagName === 'SUP' ? unit.el.cloneNode(true) : unit.el);
             } else {
                 held += unit.ch;
             }
@@ -280,11 +319,22 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
     const leavesOf = (el) => [...el.childNodes].flatMap((node) => (
         node.nodeType === 3 || node.nodeName === 'BR' || node.contentEditable === 'false' ? [node] : leavesOf(node)));
 
+    // A selection can start or end inside the number of a footnote.
+    function noteAt(node) {
+        const note = node.parentElement?.closest('sup[contenteditable="false"]');
+        return note && host.contains(note) ? note : null;
+    }
+
     // How many units stand before a point of the open piece.
     function indexOfPoint(node, offset) {
         const range = document.createRange();
         range.setStart(host, 0);
-        try { range.setEnd(node, offset); } catch { return 0; }
+        const note = noteAt(node);
+        try {
+            if (!note) range.setEnd(node, offset);
+            else if (offset) range.setEndAfter(note);
+            else range.setEndBefore(note);
+        } catch { return 0; }
         let length = 0;
         for (const leaf of leavesOf(range.cloneContents())) length += leaf.nodeType === 3 ? leaf.data.length : 1;
         return unitIndex(length);
@@ -365,10 +415,12 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         word = { el, take };
     }
     function finish() {
-        const { take } = word;
+        const { take, text } = word;
         word = null;
-        take();
+        take(text);
     }
+    // Not from the end, which is empty for a field that has just been hidden.
+    document.addEventListener('compositionupdate', (e) => { if (e.target === word?.el) word.text = e.data; }, true);
     // Takes the word as it stands, before the page itself reads or writes its field.
     function settle() {
         if (!word) return;
@@ -379,10 +431,18 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
     }
     function leave(el) {
         if (document.activeElement !== el) return;
+        // The browser shows a word where it ends it, which would move other text
+        // away from under a press.
+        const places = [];
+        for (let box = el; box; box = box.parentElement) places.push([box, box.scrollLeft, box.scrollTop]);
         busy = true;
         el.blur();
         el.focus({ preventScroll: true });
         busy = false;
+        for (const [box, left, top] of places) {
+            if (box.scrollLeft !== left) box.scrollLeft = left;
+            if (box.scrollTop !== top) box.scrollTop = top;
+        }
     }
     // Whether the browser is still at it: then leaving the field ends the word, and it says so.
     function unfinished() {
@@ -410,6 +470,11 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
 
     function mount(el) {
         host = el;
+        // From here on its block is no longer what its html says, see `keep`.
+        let top = el;
+        while (top.parentNode && top.parentNode !== body) top = top.parentNode;
+        const chunk = chunkOf.get(top);
+        if (chunk) chunk.html = null;
         el.contentEditable = 'true';
         el.spellcheck = false;
         el.classList.add('piece-open');
@@ -429,6 +494,8 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         el.classList.remove('piece-open');
         const units = [...desk.slot.units];
         while (units.length && (units.at(-1).br || units.at(-1).ch === ' ')) units.pop();
+        // The line before a break can have been emptied, and markdown has no such break.
+        if (units[0]?.br && !desk.readsBreakFirst) while (units[0]?.br) units.shift();
         draw(el, units, false);
         if (!host && !field) preview.style.setProperty('--covered', '0px');
     }
@@ -466,12 +533,8 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
     }
 
     const stands = (leaf) => !!leaf && desk.doc.chunks.includes(leaf.chunk);
-    const placeOf = (leaf) => leaf.chunk.start + Math.max(leaf.start ?? leaf.from, 0);
-    // The leaf that stands today where `leaf`, seen earlier, was drawn.
-    function current(leaf) {
-        const drawn = leaf.el?.isConnected ? leafOf.get(leaf.el) : null;
-        return [leaf, drawn].find(stands) || desk.leafAt(placeOf(leaf));
-    }
+    // The leaf that stands today for `leaf`, seen earlier, or where it stood.
+    const current = (leaf) => desk.standing(leaf) || desk.leafAt(placeOf(leaf));
 
     // `where`: a point { x, y }, indexes { from, to }, source offsets { offset, end },
     // or 'start', 'end' or 'all'.
@@ -482,14 +545,16 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         if (where.x !== undefined && !TEXT_KINDS.has(leaf.kind) && stands(leaf)) {
             where = { inside: pointOffset(withLine(rangeOf(leaf)), where) };
         }
-        const before = shownSource;
-        const at = placeOf(leaf);
+        if (where.x !== undefined && TEXT_KINDS.has(leaf.kind)) where = { ...where, text: textAt(leaf.el, where) };
         close();
         if (desk.catchUp()) show();
-        if (!stands(leaf)) {
-            const change = difference(before, desk.doc.source);
-            leaf = desk.leafAt(at >= change.end ? at + change.text.length - (change.end - change.at) : at);
-            if (!leaf) return;
+        leaf = current(leaf);
+        if (!leaf) return;
+        // What closed above can have moved the piece away from under the press.
+        const box = where.y !== undefined && leaf.el?.getBoundingClientRect();
+        if (box) {
+            preview.scrollTop += box.top - top;
+            where = { ...where, y: where.y + leaf.el.getBoundingClientRect().top - top };
         }
         const ready = TEXT_KINDS.has(leaf.kind) && leaf.el && desk.open(leaf) && bind(desk.slot.units, leaf.el);
         if (!ready) {
@@ -507,9 +572,40 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         else if (where === 'end') desk.select(all);
         else if (where.offset !== undefined) desk.selectOffsets(where.offset, where.end);
         else if (where.from !== undefined) desk.select(where.from, where.to);
+        else if (where.text) desk.select(indexBehind(where.text));
         else if (where.x !== undefined) selectPoint(where);
         placeSelection();
         showLink();
+    }
+
+    // What stands before a place in a piece as it is drawn now, because it can move
+    // before the caret is set. Spaces are left out of the count: the page folds
+    // them in other places than the units do.
+    function textAt(el, { x, y }) {
+        const point = document.caretPositionFromPoint?.(x, y);
+        return point && el?.contains(point.offsetNode) ? textTo(el, point.offsetNode, point.offset) : null;
+    }
+    function textTo(el, node, offset) {
+        const range = document.createRange();
+        range.setStart(el, 0);
+        range.setEnd(node, offset);
+        const note = node.parentElement?.closest('sup:has([data-footnote-ref])');
+        if (note && offset) range.setEndAfter(note);
+        else if (note) range.setEndBefore(note);
+        const part = range.cloneContents();
+        for (const atom of part.querySelectorAll('br, img, sup:has([data-footnote-ref])')) atom.replaceWith('\ufffc');
+        // Without the place a word was given to begin in.
+        const text = word ? part.textContent.replace('\u200b', '') : part.textContent;
+        return { length: text.replace(/[ \t\r\n\f]/g, '').length, isSpace: /[ \t\r\n\f]$/.test(text) };
+    }
+    function indexBehind({ length, isSpace }) {
+        const { units } = desk.slot;
+        let index = 0;
+        while (index < units.length && length > 0) {
+            const { ch } = units[index++];
+            if (ch !== ' ') length -= ch.length;
+        }
+        return isSpace && units[index]?.ch === ' ' ? index + 1 : index;
     }
 
     function selectPoint({ x, y }) {
@@ -521,7 +617,8 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
 
     function openAt(caret) {
         const leaf = desk.leafAt(caret.from);
-        if (leaf) openLeaf(leaf, { offset: caret.from, end: caret.to, onLine: caret.onLine });
+        // A closed `<details>` can hold it, and what is not on the screen takes no letters.
+        if (leaf && (!leaf.el || leaf.el.checkVisibility())) openLeaf(leaf, { offset: caret.from, end: caret.to, onLine: caret.onLine });
     }
 
     /* ---------- source in place ---------- */
@@ -656,7 +753,8 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
             }
         }
         let cursor = 0;
-        for (const root of hidden) {
+        const isStray = !hidden.some((node) => node.contains(point.offsetNode));
+        for (const root of isStray ? leaf.chunk.nodes : hidden) {
             const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
             for (let node = root; node; node = walker.nextNode()) {
                 if (node.nodeType !== Node.TEXT_NODE) continue;
@@ -773,17 +871,21 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
     // no way to write it that shows the same.
     function refuse(slot) {
         if (!desk.refused) return placeSelection();
-        const text = slot.lead + emit(desk.refused, { escape: 'fresh' }) + slot.trail;
+        const { units, index } = desk.refused;
+        // The caret goes along as a character no document can hold.
+        const at = { ch: '\0', src: '\0', marks: units[index - 1]?.marks || [] };
+        const text = slot.lead + emit([...units.slice(0, index), at, ...units.slice(index)], { escape: 'fresh' }) + slot.trail;
         desk.slot = slot;
         unmount();
         desk.slot = null;
         show();
-        const el = draft || desk.leafAt(slot.at)?.el;
+        const leaf = slot.leaf ? current(slot.leaf) : desk.leafAt(slot.at);
+        const el = draft || leaf?.el;
         openSource({
-            leaf: slot.leaf || desk.leafAt(slot.at), name: NAMES.source, at: slot.at, end: slot.end,
+            leaf, name: NAMES.source, at: slot.at, end: slot.end,
             text: desk.doc.source.slice(slot.at, slot.end),
             pack: (now) => (slot.kind === 'cell' ? now.replace(/\s*\n\s*/g, ' ') : now), hidden: [el], after: el,
-        }, 'end', text);
+        }, { inside: text.indexOf('\0') }, text.replace('\0', ''));
         reveal();
     }
 
@@ -800,7 +902,12 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         unmount();
         desk.slot = next;
         show();
-        if (!next.leaf) placeDraft(side, [wasDraft, base, desk.leafAt(Math.max(0, next.at - 1))].find((one) => one?.el?.isConnected));
+        if (!next.leaf) {
+            const near = desk.leafAt(Math.max(0, next.at - 1));
+            const from = [wasDraft, base, near].find((one) => one?.el?.isConnected);
+            // At the start of the document the nearest piece stands behind it.
+            placeDraft(from && from === near && placeOf(near) >= next.at ? 'before' : side, from);
+        }
         if (wasDraft) (wasDraft.el.closest('[data-draft]') || wasDraft.el).remove();
         if (next.leaf) draft = null;
         if (next.leaf && !(next.leaf.el && bind(next.units, next.leaf.el))) return openLeaf(next.leaf, 'start');
@@ -823,7 +930,10 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         let node = from?.el;
         let inner = null;
         while (node && node.parentElement !== body) {
-            if (isItem ? node.matches('li') && up-- <= 0 : node.parentElement.matches(CONTAINER) && up-- <= 0) break;
+            const isInside = node.parentElement.matches(CONTAINER);
+            if (isItem ? node.matches('li') && up-- <= 0 : isInside && up-- <= 0) break;
+            // Raw html can stand around it, like `<details>`.
+            if (!isItem && !isInside && up <= 0 && node.matches(BLOCK)) break;
             inner = node;
             node = node.parentElement;
         }
@@ -848,7 +958,8 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         // Beside a picture spaces fold, and Chrome types over or deletes a folded one.
         const removed = was.slice(at, end);
         const pictures = host.querySelector('img');
-        const folded = pictures && removed.endsWith(' ') && (removed.length > 1 || typed.trim());
+        const isSelected = desk.from !== desk.to && end <= textOffset(desk.to);
+        const folded = pictures && !isSelected && removed.endsWith(' ') && (removed.length > 1 || typed.trim());
         const over = folded ? end - 1 : end;
         let from = unitIndex(at);
         if (pictures && event?.inputType === 'deleteContentBackward' && desk.from === desk.to
@@ -865,7 +976,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
     function leaveDraft() {
         const { back } = desk;
         close();
-        const leaf = back && desk.doc.chunks.includes(back.slot.leaf?.chunk) ? back.slot.leaf : null;
+        const leaf = desk.standing(back?.slot.leaf);
         if (leaf) openLeaf(leaf, { from: back.index });
         else preview.focus({ preventScroll: true });
     }
@@ -916,12 +1027,32 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         if (e.target !== host) return;
         readSelection();
         const piece = host;
-        compose(piece, () => { if (host === piece) takeTyped(); });
+        // A word that replaces nothing goes where the caret was, not where Chrome
+        // puts it: beside a picture that is the other side of a space.
+        const isPlain = !e.data && desk.from === desk.to;
+        const { anchorNode, anchorOffset } = getSelection();
+        const next = anchorNode?.childNodes[anchorOffset];
+        // And with no letter on either side it loses the word it has begun.
+        const spot = isPlain && next?.contentEditable === 'false' ? document.createTextNode('\u200b') : null;
+        if (spot) {
+            next.before(spot);
+            getSelection().collapse(spot, 1);
+        }
+        compose(piece, (text) => {
+            if (host !== piece) return;
+            if (spot) spot.data = spot.data.replace('\u200b', '');
+            if (!isPlain || typeof text !== 'string') takeTyped();
+            else if (text) change(() => desk.replace(desk.from, desk.to, text, 'type'));
+            else drawOpen();
+        });
     });
     body.addEventListener('input', (e) => {
         if (e.target !== host) return;
-        if (!word) takeTyped(e);
-        else if (!e.isComposing) finish();
+        if (!word) return takeTyped(e);
+        if (e.isComposing) return;
+        // The letter stands on the page beside the word.
+        word.text = null;
+        finish();
     });
     body.addEventListener('paste', (e) => {
         if (e.target !== host && !host?.contains(e.target)) return;
@@ -932,7 +1063,11 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         if (/\n[ \t]*\r?\n/.test(text.trim())) restructure(() => desk.paste(text));
         else change(() => desk.paste(text));
     });
-    body.addEventListener('dragstart', (e) => { if (host?.contains(e.target)) e.preventDefault(); });
+    body.addEventListener('dragstart', (e) => {
+        if (!host?.contains(e.target)) return;
+        e.preventDefault();
+        if (pressing) pressing.onSelected = true;
+    });
 
     function enter() {
         const { slot } = desk;
@@ -940,7 +1075,11 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
             const below = desk.cellBeside(slot.leaf, 1);
             if (below) openLeaf(below, 'end');
             else restructure(() => desk.row());
-        } else restructure(() => desk.enter());
+            return;
+        }
+        // Without its text a paragraph has nothing to split: it stands empty.
+        if (desk.from !== desk.to) change(() => desk.erase());
+        if (host) restructure(() => desk.enter());
     }
 
     // What a closed `<details>` holds is not on the screen and takes no letters.
@@ -959,12 +1098,8 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
             openLeaf(next, where);
             return true;
         }
-        // Leaving an empty piece can replace the block we are going to.
-        const before = desk.leaves();
-        const index = before.indexOf(next);
         close();
-        const after = desk.leaves();
-        const now = after[by > 0 ? index + after.length - before.length : index];
+        const now = desk.standing(next);
         if (now) rest(now, now.el || now.chunk.nodes.find((node) => node.nodeType === 1));
         return true;
     }
@@ -1080,9 +1215,9 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
             preview.focus({ preventScroll: true });
         } else if (e.key === 'Enter' && (here || (e.target === preview && getSelection().isCollapsed))) {
             if (!here && resume) {
-                const after = resume;
+                const after = desk.standing(resume);
                 resume = null;
-                if (beside(after, 1)) {
+                if (after && beside(after, 1)) {
                     go(1, 'start', after);
                     e.preventDefault();
                     return;
@@ -1104,7 +1239,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
     function rewind(forward) {
         settle();
         if (draft && !desk.slot.leaf && !desk.slot.units.length) return leaveDraft();
-        const inEditor = document.activeElement === input;
+        const inEditor = document.activeElement === input || !preview.checkVisibility();
         const { history } = desk;
         if (!(forward ? history.undone : history.done).length) return;
         if (field) closeSource();
@@ -1188,30 +1323,49 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         if (!point) return null;
         for (let node = point.offsetNode; node && node !== document; node = node.parentNode) {
             const chunk = chunkOf.get(node);
-            if (chunk) return chunk.leaves.find((leaf) => leaf.kind === 'html') || null;
+            if (chunk) return chunk.leaves.find((leaf) => leaf.kind === 'html') || strayFrom(chunk, e.target, point.offsetNode);
         }
         return null;
     }
+    // A tag like `<p>` in a paragraph ends it for the browser, and the text behind
+    // it stands beside the piece that it belongs to.
+    function strayFrom(chunk, target, text) {
+        if (text.parentNode !== target || target.closest('.callout-title')) return null;
+        return chunk.leaves.findLast(({ el }) => el && el.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING) || null;
+    }
 
-    preview.addEventListener('pointerdown', (e) => {
-        touch = e.pointerType === 'touch';
-        if (e.button !== 0) return;
-        pressing = { x: e.clientX, y: e.clientY };
+    // On the window, because cursor.js moves the focus to a pressed link there.
+    window.addEventListener('pointerdown', (e) => {
+        const isInside = preview.contains(e.target);
+        if (isInside) touch = e.pointerType === 'touch';
+        pressing = isInside && e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
+        if (pressing && word && host?.contains(e.target)) pressing.text = textAt(host, pressing);
+        if (e.pointerType !== 'touch') endWord(e);
+        if (!isInside || e.button !== 0) return;
         if (touch || !host?.contains(e.target)) return;
-        settle();
+        // The word itself waits for the click, like one the press leaves.
+        if (word) leave(word.el);
         // A selection that starts in an editable element cannot leave it.
-        if (host) {
-            host.tabIndex = -1;
-            host.removeAttribute('contenteditable');
-        }
-    });
+        host.tabIndex = -1;
+        host.removeAttribute('contenteditable');
+    }, true);
+    // A word is taken before the browser aims the press: one taken in the middle of
+    // it writes the pane anew, and a press there finds no text to set a caret in.
+    // A finger that comes down can also be there to scroll, so its lift counts.
+    function endWord(e) {
+        if (word && !word.over && !word.el.contains(e.target)) leave(word.el);
+    }
     // Ticking a box takes the focus from nothing.
-    preview.addEventListener('mousedown', (e) => { if (host && leafOf.has(e.target) && e.target.matches('input')) e.preventDefault(); });
+    preview.addEventListener('mousedown', (e) => {
+        if (host && leafOf.has(e.target) && e.target.matches('input')) e.preventDefault();
+    });
 
     // A drag that ends elsewhere sends no click.
-    document.addEventListener('pointerup', () => {
+    document.addEventListener('pointerup', (e) => {
+        endWord(e);
         const press = pressing;
-        setTimeout(() => { if (press && pressing === press) released(null); });
+        // A finger's click can come later than this; without one it is a `pointercancel`.
+        if (!touch) setTimeout(() => { if (press && pressing === press) released(null); });
     });
     document.addEventListener('pointercancel', () => {
         pressing = null;
@@ -1222,25 +1376,24 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         if (pressing || mine) released(e);
     });
 
-    // The leaf that `leaf` is after `act` has put what is open into the document,
-    // which can add pieces there and draw the ones around it again.
-    function behind(leaf, act) {
-        const open = desk.slot?.at ?? field?.range.at ?? Infinity;
-        const was = desk.leaves();
-        const n = was.indexOf(leaf);
-        const isAfter = n >= 0 && placeOf(leaf) >= open;
-        act();
-        const now = desk.leaves();
-        return now[isAfter ? n + now.length - was.length : n] || leaf;
-    }
+    const isIn = (el) => !!el && (el === host || el === field?.area);
 
     function released(e) {
-        pressed(e);
-        if (e || word?.over) settle();
+        // A control does its own work after this event, on the element it is.
+        if (pressed(e) === 'control') {
+            setTimeout(() => {
+                if (isIn(document.activeElement)) settle();
+                else close();
+            });
+        } else if (e || word?.over) settle();
     }
+    // What a press means for the open piece; 'control' when it is not for the text.
     function pressed(e) {
         // A press on a link leaves the selection of before where it was.
-        const dragged = !e || !pressing || e.detail > 1 || Math.hypot(e.clientX - pressing.x, e.clientY - pressing.y) > 4;
+        const press = pressing;
+        const moved = !e || !press || Math.hypot(e.clientX - press.x, e.clientY - press.y) > 4;
+        const isSeries = !moved && e.detail > 1;
+        const dragged = moved || isSeries;
         pressing = null;
         const target = e?.target;
         const selection = getSelection();
@@ -1253,70 +1406,95 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         const link = inside ? target.closest('a[href]') : null;
         if (link && (e.ctrlKey || e.metaKey || e.detail === 0)) {
             e.preventDefault();
-            return openLink(link);
+            openLink(link);
+            return 'control';
         }
         if (link?.matches('[data-footnote-ref], [data-footnote-backref]')) return close();
         if (inside && control(target)) {
             if (leafOf.has(target)) return tick(e, target);
-            return document.activeElement === host || field?.area.contains(target) ? undefined : close();
+            return 'control';
         }
         if (link) e.preventDefault();
         if (e?.shiftKey && host) return;
+        // What the first of two clicks opened can have moved away from under the second.
+        if (isSeries && field) return field.area.focus({ preventScroll: true });
+        if (isSeries && host && !host.contains(target) && leafFrom(target)?.el !== host) {
+            host.focus({ preventScroll: true });
+            return placeSelection();
+        }
         if (dragged && ends.length) {
             const [a, b] = ends.map((node) => leafFrom(node.nodeType === 1 ? node : node.parentElement));
             if (!body.contains(selection.anchorNode)) return;
-            if (host?.contains(selection.anchorNode) && host.contains(selection.focusNode)) return host.focus({ preventScroll: true });
-            if (a && a === b && TEXT_KINDS.has(a.kind) && a.el.contains(selection.anchorNode) && a.el.contains(selection.focusNode)) return openSelected(a, selection);
-            return close();
+            if (host?.contains(selection.anchorNode) && host.contains(selection.focusNode)) {
+                const texts = [textTo(host, selection.anchorNode, selection.anchorOffset), textTo(host, selection.focusNode, selection.focusOffset)];
+                host.focus({ preventScroll: true });
+                // Over a selection that ends inside a footnote's number no key does anything.
+                const isStuck = ends.some((node) => noteAt(node));
+                if (!word && !isStuck && !isSeries) return;
+                settle();
+                if (host) selectTexts(texts, isSeries);
+                return;
+            }
+            // Three clicks, and two behind the last word, reach up to the start of
+            // the next line, which is no part of what they take.
+            if (!a || (a !== b && !isSeries) || !TEXT_KINDS.has(a.kind)) return close();
+            // A selection from the first letter of a task can start beside its box.
+            const points = [[selection.anchorNode, selection.anchorOffset], [selection.focusNode, selection.focusOffset]].map((point) => clip(a.el, ...point));
+            if (a.el !== host) return openSelected(a, points);
+            host.contentEditable = 'true';
+            selection.setBaseAndExtent(...points[0], ...points[1]);
+            return host.focus({ preventScroll: true });
         }
         if (host?.contains(target)) {
             settle();
             if (!host) return;
             // Pressing a link moves no caret by itself.
-            selectPoint({ x: e.clientX, y: e.clientY });
+            if (!dragged && press.text) desk.select(indexBehind(press.text));
+            else selectPoint({ x: e.clientX, y: e.clientY });
+            // Chrome draws no selection that starts right behind a box.
+            if (dragged && press && !press.onSelected && e.detail < 2) {
+                const { from } = desk;
+                selectPoint(press);
+                desk.select(Math.min(from, desk.from), Math.max(from, desk.from));
+            }
             host.focus({ preventScroll: true });
             placeSelection();
             return showLink();
         }
         if (field?.area === target) return;
         const leaf = inside ? leafFrom(target) || leafFromPoint(e) : null;
-        if (leaf) return openLeaf(behind(leaf, settle), { x: e.clientX, y: e.clientY });
+        if (leaf) return openLeaf(leaf, { x: e.clientX, y: e.clientY });
         const active = document.activeElement;
         if (host && !host.contains(active) && !linkUi?.contains(active)) return close();
         close();
         if (target && !desk.text.trim() && preview.contains(target) && !target.closest('button')) startFirst();
     }
 
-    function openSelected(leaf, selection) {
-        const lengthTo = (node, offset) => {
-            const range = document.createRange();
-            range.setStart(leaf.el, 0);
-            range.setEnd(node, offset);
-            return leavesOf(range.cloneContents()).map((one) => (one.nodeType === 3 ? one.data : ' ')).join('').replace(/^[ \n]+/, '').replace(/[ \t\n]+/g, ' ').length;
-        };
-        const ends = [lengthTo(selection.anchorNode, selection.anchorOffset), lengthTo(selection.focusNode, selection.focusOffset)].sort((a, b) => a - b);
+    function clip(el, node, offset) {
+        if (el.contains(node)) return [node, offset];
+        const all = document.createRange();
+        all.selectNodeContents(el);
+        return all.comparePoint(node, offset) < 0 ? [el, 0] : [el, el.childNodes.length];
+    }
+
+    function openSelected(leaf, points) {
+        const ends = points.map((point) => textTo(leaf.el, ...point));
         openLeaf(leaf, 'start');
-        if (!host) return;
-        desk.select(unitIndex(ends[0]), unitIndex(ends[1]));
+        if (host) selectTexts(ends);
+    }
+    function selectTexts(texts, isSeries = false) {
+        const [from, to] = texts.map(indexBehind).sort((a, b) => a - b);
+        desk.select(from, isSeries && desk.slot.units[to - 1]?.br ? Math.max(from, to - 1) : to);
         placeSelection();
     }
 
     function tick(e, box) {
-        const old = behind(leafOf.get(box), () => {
-            settle();
-            if (field) closeSource();
-        });
-        let leaf = old;
-        let at = old ? old.chunk.start + old.check?.at + 1 : -1;
-        if (desk.doc.source !== desk.text) {
-            const change = difference(desk.doc.source, desk.text);
-            desk.catchUp();
-            show();
-            at = at < 0 ? -1 : at >= change.end ? at + change.text.length - (change.end - change.at) : at >= change.at ? change.at : at;
-            leaf = at < 0 ? null : desk.leaves().find((one) => one.check && one.chunk.start + one.check.at + 1 === at) || null;
-            if (!leaf) return e.preventDefault();
-        }
-        const there = stands(leaf) && /^\[[ xX]\]$/.test(desk.text.slice(at - 1, at + 2));
+        settle();
+        if (field) closeSource();
+        if (desk.catchUp()) show();
+        const leaf = desk.standing(leafOf.get(box));
+        const at = leaf?.check ? leaf.chunk.start + leaf.check.at + 1 : -1;
+        const there = at > 0 && /^\[[ xX]\]$/.test(desk.text.slice(at - 1, at + 2));
         if (!there) return e.preventDefault();
         const target = !/^[xX]$/.test(desk.text[at]);
         desk.writeText(at, at + 1, target ? 'x' : ' ', 'box', null, null);

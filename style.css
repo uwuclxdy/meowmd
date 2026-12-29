@@ -309,8 +309,10 @@ html[data-width="90"] .preview-content .prose { --measure: max(43rem, 90cqi); }
 }
 .prose sup a[data-footnote-ref], .prose a[data-footnote-backref] { margin-inline-start: var(--space-1); }
 .prose input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
-/* The open piece breaks its lines where the closed one does; its spaces count. */
-.prose .piece-open { outline: none; box-shadow: none; white-space: pre-wrap; caret-color: var(--text); }
+/* The open piece breaks its lines where the closed one does; its spaces count.
+   A header cell shows capitals: an input method reads those off the page as the
+   text, and Chrome 159 then writes a composed word in the wrong case. */
+.prose .piece-open { outline: none; box-shadow: none; white-space: pre-wrap; text-transform: none; caret-color: var(--text); }
 /* Pictures are blocks: a space kept between two would be a line of its own. */
 .prose .piece-open:has(img) { white-space: normal; }
 .prose .piece-open code { white-space: pre-wrap; }

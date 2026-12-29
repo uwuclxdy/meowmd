@@ -13,7 +13,7 @@ const KEPT = 1000;
 
 // Equal neighbours can hide which side of a mark the browser typed on.
 export function difference(was, now, selection = null) {
-    if (selection && was !== now) {
+    if (selection && (was !== now || selection.from !== selection.to)) {
         const { from, to } = selection;
         const after = to + now.length - was.length;
         if (after >= from && now.startsWith(was.slice(0, from)) && now.endsWith(was.slice(to))) {
@@ -95,17 +95,29 @@ export class Session {
     // Reads the pieces of what changed since. An open piece stays open.
     catchUp() {
         if (this.doc.source === this.text) return false;
-        const { at, end, text } = difference(this.doc.source, this.text);
+        this.read(this.text);
+        return true;
+    }
+
+    // Everything remembered of the document goes on to where it stands now.
+    read(source) {
+        const { at, end, text } = difference(this.doc.source, source);
         applyPatch(this.doc, reread(this.marked, this.doc, at, end, text));
         const { slot } = this;
-        if (slot) {
-            const moved = slot.at >= end ? text.length - (end - at) : 0;
-            const leaf = slot.leaf && this.leafAt(slot.at + moved);
-            const read = leaf?.kind === slot.kind ? slotOf(leaf, this.reader) : null;
-            if (read) this.slot = { ...read, units: slot.units };
-            else this.slot = slot.leaf ? null : { ...slot, at: slot.at + moved, end: slot.end + moved };
+        if (slot?.leaf) {
+            const leaf = this.standing(slot.leaf);
+            const read = leaf?.kind === slot.kind && leaf.text === slot.leaf.text ? slotOf(leaf, this.reader) : null;
+            this.slot = read && { ...read, units: slot.units };
+        } else if (slot && slot.at >= end) {
+            const moved = text.length - (end - at);
+            this.slot = { ...slot, at: slot.at + moved, end: slot.end + moved };
         }
-        return true;
+    }
+
+    // The leaf that stands today for one seen earlier, or null when it is gone.
+    standing(leaf) {
+        while (leaf && 'later' in leaf) leaf = leaf.later;
+        return leaf || null;
     }
 
     /* ---------- finding pieces ---------- */
@@ -180,7 +192,7 @@ export class Session {
         const had = this.slot;
         const next = run();
         if (!next) {
-            if (this.doc.source !== was) this.doc = openDoc(this.marked, was);
+            if (this.doc.source !== was) this.read(was);
             return false;
         }
         this.slot = next.slot;
@@ -214,7 +226,7 @@ export class Session {
             const patch = write(this.marked, this.doc, this.slot, units, typed, this.reader);
             return patch && { slot: applyPatch(this.doc, patch).slot, index, marks };
         });
-        this.refused = done ? null : units;
+        this.refused = done ? null : { units, index };
         return done;
     }
 
@@ -222,7 +234,7 @@ export class Session {
         const { slot, pending } = this;
         if (/[\r\n]/.test(text)) {
             const done = this.change('paste', () => paste(this.marked, this.doc, slot, from, to, text, this.reader, pending));
-            this.refused = done ? null : replaceUnits(slot.units, from, to, text).units;
+            this.refused = done ? null : replaceUnits(slot.units, from, to, text);
             return done;
         }
         const marks = pending || (from === to ? marksAt(slot.units, from) : null);
@@ -238,7 +250,7 @@ export class Session {
     lineBreak() {
         const { slot, from, to } = this;
         if (slot.kind === 'head') return true;
-        return this.put('break', replaceUnits(slot.units, from, to, '\n', { brOf: (marks) => breakUnit(slot, marks) }));
+        return this.put('break', { ...replaceUnits(slot.units, from, to, '\n', { brOf: (marks) => breakUnit(slot, marks) }), marks: null });
     }
 
     mark(type) {
@@ -255,6 +267,11 @@ export class Session {
         const done = this.put('mark', { units, typed: new Set(), index: to });
         if (done) this.from = from;
         return done;
+    }
+
+    get readsBreakFirst() {
+        const { leaf } = this.slot;
+        return !!(leaf && slotOf(leaf, this.reader)?.units[0]?.br);
     }
 
     get linkHere() { return this.slot && linkAt(this.slot.units, this.from); }

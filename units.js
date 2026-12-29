@@ -192,6 +192,8 @@ export function replaceUnits(units, from, to, text, { cell = false, brOf = null,
         units: [...head, ...typed, ...(around?.length ? renewed(tail, around) : tail)],
         typed: new Set(typed),
         index: head.length + typed.length,
+        // For the letters that follow: a word stays in what its first one went into.
+        marks: typed.length ? inside : null,
     };
 }
 

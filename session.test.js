@@ -336,11 +336,68 @@ test('a text the parser throws on is still the document, and undo leads out of i
     assert.ok(open(deep).text === deep);
 });
 
+test('a word lands in the piece that is open, whatever is ticked, split, typed or undone around it', () => {
+    let seed = 1;
+    const random = (n) => (seed = (seed * 48271) % 2147483647) % n;
+    // The pieces of a source as a reader sees them, read from nothing.
+    const pieces = (source) => {
+        const fresh = open(source);
+        return fresh.leaves().flatMap((leaf) => (TEXT_KINDS.has(leaf.kind) && fresh.open(leaf) ? [fresh.text_()] : []));
+    };
+    const sources = [
+        '- [ ] eggs\n- [ ] ham\n\nafter it\n\n- [x] far\n', '# head\n\nmilk tea\n\n1. uno\n2. dos\n   - [ ] in it\n\nend\n',
+        '> quoted\n>\n> - [ ] one\n> - two\n\n| a | b |\n|---|---|\n| cc | dd |\n\n- [ ] last\n', 'same\n\n- [ ] same\n- [ ] same\n\nsame\n',
+    ];
+    for (let run = 0; run < 90; run++) {
+        const session = open(sources[run % sources.length]);
+        let texts = pieces(session.text);
+        const states = [session.text];
+        let here = null;        // { n, at }: the caret by the model's own count
+        for (let step = 0; step < 14; step++) {
+            const what = here ? random(9) : 8;
+            if (what < 3) {
+                const word = `w${run}x${step}`;
+                if (here.draft) texts.splice(here.n, 0, '');
+                texts[here.n] = texts[here.n].slice(0, here.at) + word + texts[here.n].slice(here.at);
+                here = { n: here.n, at: here.at + word.length };
+                assert.ok(session.type(word));
+            } else if (what < 5) {
+                const boxes = [...session.text.matchAll(/\[[ x]\]/g)];
+                const at = boxes[random(boxes.length)]?.index + 1;
+                if (!at) continue;
+                session.writeText(at, at + 1, session.text[at] === 'x' ? ' ' : 'x', 'box', null, null);
+                session.catchUp();
+            } else if (what < 7 && !here.draft && here.at && session.slot.kind !== 'cell') {
+                const [head, tail] = [texts[here.n].slice(0, here.at), texts[here.n].slice(here.at)];
+                // The next item goes below what stands inside this one.
+                if (/dos/.test(texts[here.n])) continue;
+                session.enter();
+                if (tail.trim()) texts.splice(here.n, 1, head.trimEnd(), tail.trimStart());
+                here = { n: here.n + 1, at: 0, draft: !tail.trim() };
+            } else if (what === 7 && states.length > 1) {
+                session.undo();
+                assert.ok(states.includes(session.text), session.text);
+                texts = pieces(session.text);
+                here = null;
+            } else if (what === 8) {
+                session.close();
+                const leaves = session.leaves().filter((leaf) => TEXT_KINDS.has(leaf.kind));
+                const n = random(leaves.length);
+                here = { n, at: random(texts[n].length + 1) };
+                assert.ok(session.open(leaves[n], here.at));
+            }
+            assert.deepEqual(pieces(session.text), texts, session.text);
+            if (here && !here.draft) assert.equal(session.text_(), texts[here.n]);
+            states.push(session.text);
+        }
+    }
+});
+
 test('nothing is written that the page would show otherwise, or over a newer text', () => {
     const refusing = open('one\n\ntwo\n', { shows: () => false }).at('one');
     assert.equal(refusing.type('X'), false);
     assert.equal(refusing.text, 'one\n\ntwo\n');
-    assert.equal(refusing.refused.map((unit) => unit.ch).join(''), 'oneX');
+    assert.equal(refusing.refused.units.map((unit) => unit.ch).join(''), 'oneX');
 
     const behind = open('one\n\ntwo\n').at('two');
     behind.note('zero one\n\ntwo\n', 'type', null, null);

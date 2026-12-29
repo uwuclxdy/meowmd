@@ -11,6 +11,8 @@ import { emit, look, replaceUnits, sameLook, settle, TRIES, withOpener } from '.
 
 const NOTE = /\[\^[^\]\n]+\](:?)/g;
 const place = (leaf, key) => leaf.chunk.start + leaf[key];
+const endOf = (leaf) => leaf.chunk.start + ([leaf.end, leaf.to].find((end) => end >= 0) ?? leaf.chunk.text.length);
+export const placeOf = (leaf) => leaf.chunk.start + Math.max(leaf.start ?? -1, leaf.from, 0);
 
 function chunkAt({ chunks }, offset) {
     let lo = 0;
@@ -81,6 +83,20 @@ export function reread(marked, doc, at, end, text) {
     return { ...edit, from: 0, to: chunks.length, old: chunks, chunks: read.chunks, whole: read };
 }
 
+// Gives every leaf of a block that is read again the one that stands for it
+// `later`: those before and behind the change keep their number from that side.
+function handOn(old, fresh, { at, end }) {
+    const [was, now] = [old, fresh].map((chunks) => chunks.flatMap((chunk) => chunk.leaves));
+    const touched = was.findIndex((leaf) => endOf(leaf) > at);
+    const before = touched === -1 ? was.length : touched;
+    const behind = Math.max(before, was.findLastIndex((leaf) => placeOf(leaf) < end) + 1);
+    const grown = now.length - was.length;
+    was.forEach((leaf, n) => {
+        const to = n < before ? n : n >= behind ? n + grown : Math.min(n, behind + grown - 1);
+        leaf.later = now[to >= before || n < before ? to : -1] || null;
+    });
+}
+
 // Makes the change in `doc`. Blocks that read the same stay the same objects.
 export function applyPatch(doc, patch) {
     if (patch.unchanged) return patch;
@@ -100,6 +116,7 @@ export function applyPatch(doc, patch) {
         while (fresh.length && from < to && keep(fresh[0], doc.chunks[from])) { fresh = fresh.slice(1); from++; }
         while (fresh.length && from < to && keep(fresh.at(-1), doc.chunks[to - 1])) { fresh = fresh.slice(0, -1); to--; }
     }
+    handOn(doc.chunks.slice(from, to), fresh, patch);
     doc.chunks = [...doc.chunks.slice(0, from), ...fresh, ...doc.chunks.slice(to)];
     for (let n = from + fresh.length; n < doc.chunks.length; n++) doc.chunks[n].start += delta;
     doc.source = patch.source;
@@ -126,8 +143,10 @@ export function openDoc(marked, source) {
     return { ...doc, notes: copyNotes(doc.notes) };
 }
 
+// What a piece stands in, whether the items of that are close or wide.
+const around = (box) => (box.chain || '').replace(/[lt]/g, '');
 const leafKey = (leaf, strict) => JSON.stringify([
-    leaf.kind, strict ? leaf.box.chain : leaf.box.chain?.replace(/[lt]/g, ''), leaf.check?.on, leaf.column, leaf.label, leaf.token.depth,
+    leaf.kind, strict ? leaf.box.chain : around(leaf.box), leaf.check?.on, leaf.column, leaf.label, leaf.token.depth,
     leaf.text ?? leaf.token.raw.trimEnd(),
 ]);
 
@@ -149,7 +168,7 @@ function attempt(marked, doc, { at, end, text, old, parts, strict = true, reader
         if (part.chunk) {
             if (!same(part, leaf)) return null;
         } else {
-            if (part.kind !== leaf.kind) return null;
+            if (part.kind !== leaf.kind || (part.box && around(part.box) !== around(leaf.box))) return null;
             if (!part.units) continue;
             const read = unitsOf(leaf, reader.decode);
             if (!read || !sameLook(part.units, read.units)) return null;
@@ -206,7 +225,7 @@ export function write(marked, doc, slot, units, typed, reader) {
         // A paragraph that comes or goes can make the items of a list closer or wider.
         const patch = attempt(marked, doc, change) || (empty || !leaf ? attempt(marked, doc, { ...change, strict: false }) : null);
         if (!patch) return null;
-        patch.slot = { ...slot, units, leaf: patch.made[0] || null, end: at + text.length };
+        patch.slot = { ...slot, units, leaf: patch.made[0] || null, end: at + text.length, isNew: slot.isNew || !leaf };
         return patch;
     };
     if (empty) {
@@ -222,13 +241,21 @@ export function write(marked, doc, slot, units, typed, reader) {
         const text = lead + emit(body, level, meant) + trail;
         if (seen.has(text)) continue;
         seen.add(text);
-        const patch = tryIt(text, [{ kind, units }]);
+        // Spaces in front of a new paragraph can make it a part of the list above.
+        const patch = tryIt(text, [{ kind, units, box: leaf ? null : slot.box }]);
         if (patch) {
             settle(units, level, meant);
             return patch;
         }
     }
     return null;
+}
+
+// A piece that was a draft is written with the line ends around it until it is left.
+// Here it stands alone, like any other.
+function alone(slot, reader) {
+    const read = slot.isNew && slot.leaf && slotOf(slot.leaf, reader);
+    return read ? { ...read, units: slot.units } : slot;
 }
 
 // Source offset of the caret at each index of a written slot: behind the unit
@@ -367,22 +394,28 @@ export function split(marked, doc, slot, index, reader) {
         if (!look(here).length) {
             const { bullet, gap, indent, task } = box;
             const sep = after.slot.lead.startsWith('\n' + box.box.cont.trimEnd() + '\n') ? gapOf(box.box.cont) : '\n';
-            return { ...draft('item', box, chunk.start + box.from, bullet + gap + (task ? '[ ] ' : ''), sep + box.box.cont + indent), before: true };
+            const next = draft('item', box, chunk.start + box.from, bullet + gap + (task ? '[ ] ' : ''), sep + box.box.cont + indent);
+            next.slot.before = true;
+            return { ...next, before: true };
         }
         return spread(marked, doc, slot, [here, rest], reader);
     }
     if (!look(rest).length) return paragraphAfter(source, box, chunk.start + leaf.to);
     if (!look(here).length) {
         if (slot.label) return spread(marked, doc, slot, [here, rest], reader, 0);
-        return { ...draft('para', box, chunk.start + leaf.from, '', gapOf(cont) + cont), before: true };
+        // Before the spaces the paragraph is indented by, which are its own.
+        const line = lineStart(source, chunk.start + leaf.from) + cont.length;
+        const at = source.slice(line, chunk.start + leaf.from).trim() ? chunk.start + leaf.from : Math.min(line, chunk.start + leaf.from);
+        return { ...draft('para', box, at, '', gapOf(cont) + cont), before: true };
     }
     return spread(marked, doc, slot, [here, rest], reader);
 }
 
 // Writes several pieces where one was: items of its list, or paragraphs.
 // `focus` is the piece to go on in; the last comes by default.
-function spread(marked, doc, slot, pieces, reader, focus = pieces.length - 1) {
+function spread(marked, doc, open, pieces, reader, focus = pieces.length - 1) {
     const { source } = doc;
+    const slot = alone(open, reader);
     const { leaf, box, kind } = slot;
     const made = focus;
     const parts = pieces.map((units, n) => ({ kind: n && kind !== 'item' ? 'para' : kind, units }));
@@ -425,7 +458,8 @@ function leaveList(marked, doc, slot, reader) {
     };
     if (outer.type === 'item') {
         let at;
-        if (!leaf) at = lineEnd(source, slot.at);
+        // Below all of the item it leaves, the lists in that included.
+        if (!leaf) at = lineEnd(source, doc.chunks[chunkAt(doc, slot.at)].start + outer.to);
         else {
             const end = leaf.chunk.start + outer.to;
             if (patch && end >= patch.at && end < patch.end) at = patch.at > 0 && source[patch.at - 1] === '\n' ? patch.at - 1 : patch.at;
@@ -440,11 +474,15 @@ function leaveList(marked, doc, slot, reader) {
         if (!at) return { patch, ...draft('para', { type: 'top', cont: '' }, 0, '', source.trim() ? '\n\n' : '') };
         return { patch, ...paragraphAfter(source, outer, at) };
     }
-    return { patch, ...paragraphAfter(source, outer, slot.at) };
+    if (!slot.before) return { patch, ...paragraphAfter(source, outer, slot.at) };
+    // The item it stands before stays below it.
+    if (!box.index) return { patch, ...draft('para', outer, slot.at, '', gapOf(outer.cont) + outer.cont) };
+    return { patch, ...paragraphAfter(source, outer, source.slice(0, lineStart(source, slot.at)).replace(/[\s>]*$/, '').length) };
 }
 
 // Backspace at the start: the piece joins the one before it.
-export function join(marked, doc, slot, reader) {
+export function join(marked, doc, open, reader) {
+    const slot = alone(open, reader);
     const { leaf, kind, box } = slot;
     if (!leaf || kind === 'cell' || kind === 'head') return null;
     const { leaves, start } = leaf.chunk;
