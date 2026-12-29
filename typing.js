@@ -425,8 +425,14 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
     // A phone's keyboard also takes up a word that stands there, by a tap on it or
     // to correct it: an update that brings no `input` only says which. `old` is that
     // word, and null when it cannot be told what the letters typed so far belong to.
+    // Blink selects what it is about to write over (`SelectComposition`) and says so before
+    // it writes: then the selection is that word, nothing has moved, and `at` is its place.
     function noteStanding() {
-        if (word.isAhead) word.old = word.hasInput ? null : word.text;
+        if (!word.isAhead) return;
+        word.old = word.hasInput ? null : word.text;
+        const selection = getSelection();
+        const range = host && !selection.isCollapsed && selection.getRangeAt(0);
+        word.at = range ? lengthTo(range.startContainer, range.startOffset) : -1;
     }
     // Not from the end, which is empty for a field that has just been hidden.
     document.addEventListener('compositionupdate', (e) => {
@@ -582,7 +588,14 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
             openSource(withLine(rangeOf(leaf)), where);
         } else {
             mount(leaf.el);
-            draw(host, desk.slot.units);
+            // A caret can stand behind spaces that are no part of the piece as it is read.
+            const { slot } = desk;
+            for (let at = slot.end - slot.trail.length; slot.units.length && at < where.offset && desk.text[at] === ' '; at++) {
+                slot.units.push({ ch: ' ', src: ' ', marks: marksAt(slot.units, slot.units.length) });
+                if (slot.trail) slot.trail = slot.trail.slice(1);
+                else slot.end++;
+            }
+            draw(host, slot.units);
         }
         const el = host || field.area;
         if (top !== undefined) preview.scrollTop += el.getBoundingClientRect().top - top;
@@ -705,9 +718,13 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         return range.at + Math.max(above, range.pack(text.slice(0, end)).length - (end - caret));
     }
     function caretAt(range, text, offset) {
-        let caret = 0;
-        while (caret < text.length && placeIn(range, text, caret) < offset) caret++;
-        return caret;
+        let [low, high] = [0, text.length];
+        while (low < high) {
+            const middle = (low + high) >> 1;
+            if (placeIn(range, text, middle) < offset) low = middle + 1;
+            else high = middle;
+        }
+        return low;
     }
 
     // Offset in a source field where a point of the drawn piece was clicked.
@@ -997,19 +1014,16 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         change(() => desk.replace(from, unitIndex(over), typed.replace(/\u00a0/g, ' '), typed ? 'type' : 'delete'));
     }
 
-    // What an input method made of a word that stood in the piece. The browser can
+    // What an input method made of the word `old` that stood at `place`. The browser can
     // fold or drop the spaces around it, so only the word is taken from the page.
-    function takeStanding(old, text) {
+    function takeStanding(old, place, text) {
         const plain = (string) => string.replace(/\u00a0/g, ' ');
         const bare = (string) => string.replace(/\s/g, '');
         const [was, now, typed] = [desk.slot.units.map((unit) => unit.ch).join(''), shownText(), text].map(plain);
         const start = textOffset(desk.from);
-        let place = -1;
-        for (let n = was.indexOf(old); n !== -1; n = was.indexOf(old, n + 1)) {
-            const isIt = bare(was.slice(0, n) + typed + was.slice(n + old.length)) === bare(now);
-            if (isIt && (place < 0 || Math.abs(n - start) < Math.abs(place - start))) place = n;
-        }
-        if (place < 0) return takeTyped();
+        const made = was.slice(0, place) + typed + was.slice(place + old.length);
+        // When more than the word has changed, the page tells what.
+        if (place < 0 || !was.startsWith(plain(old), place) || bare(made) !== bare(now)) return takeTyped();
         // The space a picked suggestion ends in is a change of its own: with it the
         // marks between the two would be typed over.
         const space = /\s$/.test(typed) && !/\s$/.test(old);
@@ -1038,10 +1052,13 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         restructure(() => desk.joinBefore());
     }
     function leaveDraft() {
-        const { back } = desk;
+        const { back, slot } = desk;
         close();
         const leaf = desk.standing(back?.slot.leaf);
+        const above = desk.leafAt(Math.max(0, slot.at - 1));
         if (leaf) openLeaf(leaf, { from: back.index });
+        // The item that Enter was pressed in is gone.
+        else if (above && TEXT_KINDS.has(above.kind) && placeOf(above) < slot.at && above.el?.checkVisibility()) openLeaf(above, 'end');
         else preview.focus({ preventScroll: true });
     }
 
@@ -1104,13 +1121,13 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
             next.before(spot);
             getSelection().collapse(spot, 1);
         }
-        compose(piece, ({ text, old, hasInput }) => {
+        compose(piece, ({ text, old, at, hasInput }) => {
             if (host !== piece) return;
             if (spot) spot.data = spot.data.replace('\u200b', '');
             // Taken up and let go again.
             if (old && !hasInput) return;
             if (!isPlain || old === null || typeof text !== 'string') takeTyped();
-            else if (old) takeStanding(old, text);
+            else if (old) takeStanding(old, at, text);
             else if (text) change(() => desk.replace(desk.from, desk.to, text, 'type'));
             else drawOpen();
         });
