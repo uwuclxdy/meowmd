@@ -406,6 +406,10 @@ test('nothing is written that the page would show otherwise, or over a newer tex
     behind.catchUp();
     behind.keys('X');
     assert.equal(behind.text, 'zero one\n\ntwoX\n');
+    // The open piece itself was changed elsewhere: it is given up.
+    behind.note('zero one\n\ntwo and three\n', 'type', null, null);
+    behind.catchUp();
+    assert.equal(behind.slot, null);
 });
 
 test('Enter in an emptied nested item leaves the list without changing the nesting of other items', () => {

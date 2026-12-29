@@ -107,7 +107,19 @@ export class Session {
         if (slot?.leaf) {
             const leaf = this.standing(slot.leaf);
             const read = leaf?.kind === slot.kind && leaf.text === slot.leaf.text ? slotOf(leaf, this.reader) : null;
-            this.slot = read && { ...read, units: slot.units };
+            const now = read && { ...read, units: slot.units };
+            this.slot = now;
+            if (!now || !read.units.length) return;
+            // Spaces typed at the ends of a piece are no part of it as it is read.
+            const [own, inner] = [slot.units, read.units].map((units) => units.map((unit) => unit.ch).join(''));
+            for (let n = own.search(/[^ ]/) - inner.search(/[^ ]/); n > 0; n--) {
+                if (now.lead.endsWith(' ')) now.lead = now.lead.slice(0, -1);
+                else if (source[now.at - 1] === ' ') now.at--;
+            }
+            for (let n = / *$/.exec(own)[0].length - / *$/.exec(inner)[0].length; n > 0; n--) {
+                if (now.trail.startsWith(' ')) now.trail = now.trail.slice(1);
+                else if (source[now.end] === ' ') now.end++;
+            }
         } else if (slot && slot.at >= end) {
             const moved = text.length - (end - at);
             this.slot = { ...slot, at: slot.at + moved, end: slot.end + moved };
@@ -230,7 +242,8 @@ export class Session {
         return done;
     }
 
-    replace(from, to, text, kind) {
+    // `caret` counts the letters before the place to go on at, when that is not behind `text`.
+    replace(from, to, text, kind, caret = null) {
         const { slot, pending } = this;
         if (/[\r\n]/.test(text)) {
             const done = this.change('paste', () => paste(this.marked, this.doc, slot, from, to, text, this.reader, pending));
@@ -238,7 +251,13 @@ export class Session {
             return done;
         }
         const marks = pending || (from === to ? marksAt(slot.units, from) : null);
-        return this.put(kind, replaceUnits(slot.units, from, to, text, { cell: slot.kind === 'cell', marks }));
+        const next = replaceUnits(slot.units, from, to, text, { cell: slot.kind === 'cell', marks });
+        if (caret !== null) {
+            let index = 0;
+            for (let left = caret; left > 0 && index < next.units.length;) left -= next.units[index++].ch.length;
+            if (index !== next.index) Object.assign(next, { index, marks: null });
+        }
+        return this.put(kind, next);
     }
 
     type(text) { return this.replace(this.from, this.to, text, 'type'); }

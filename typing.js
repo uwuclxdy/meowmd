@@ -29,7 +29,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
     let host = null;            // the element of the open piece
     let field = null;           // { area, range, hidden }: a source opened in place
     let draft = null;           // the element of a piece not in the source yet
-    let word = null;            // { el, take, text }: what an input method is still writing
+    let word = null;            // { el, take, text, old }: what an input method is still writing
     let pressing = null;        // where the pointer went down
     let touch = false;
     let busy = false;           // focus moves on our own account
@@ -326,7 +326,9 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
     }
 
     // How many units stand before a point of the open piece.
-    function indexOfPoint(node, offset) {
+    const indexOfPoint = (node, offset) => unitIndex(lengthTo(node, offset));
+
+    function lengthTo(node, offset) {
         const range = document.createRange();
         range.setStart(host, 0);
         const note = noteAt(node);
@@ -337,7 +339,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         } catch { return 0; }
         let length = 0;
         for (const leaf of leavesOf(range.cloneContents())) length += leaf.nodeType === 3 ? leaf.data.length : 1;
-        return unitIndex(length);
+        return length;
     }
 
     function unitIndex(length) {
@@ -415,12 +417,30 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         word = { el, take };
     }
     function finish() {
-        const { take, text } = word;
+        noteStanding();
+        const ended = word;
         word = null;
-        take(text);
+        ended.take(ended);
+    }
+    // A phone's keyboard also takes up a word that stands there, by a tap on it or
+    // to correct it: an update that brings no `input` only says which. `old` is that
+    // word, and null when it cannot be told what the letters typed so far belong to.
+    function noteStanding() {
+        if (word.isAhead) word.old = word.hasInput ? null : word.text;
     }
     // Not from the end, which is empty for a field that has just been hidden.
-    document.addEventListener('compositionupdate', (e) => { if (e.target === word?.el) word.text = e.data; }, true);
+    document.addEventListener('compositionupdate', (e) => {
+        if (e.target !== word?.el) return;
+        noteStanding();
+        word.isAhead = true;
+        word.text = e.data;
+    }, true);
+    document.addEventListener('input', (e) => {
+        if (e.target !== word?.el) return;
+        if (/Composition/.test(e.inputType)) word.isAhead = false;
+        else word.old = null;
+        word.hasInput = true;
+    }, true);
     // Takes the word as it stands, before the page itself reads or writes its field.
     function settle() {
         if (!word) return;
@@ -677,10 +697,16 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         return { ...range, text: text.slice(0, end) + added + text.slice(end), bare: text, line: end + added.length };
     }
 
-    // The caret in a field that stands at a place of the document.
+    // The place in the document of a caret in a field. What stands before a line in
+    // the source depends on the whole line, not on the part before the caret.
+    function placeIn(range, text, caret) {
+        const above = range.pack(text.slice(0, lineStart(text, caret))).length;
+        const end = (text + '\n').indexOf('\n', caret);
+        return range.at + Math.max(above, range.pack(text.slice(0, end)).length - (end - caret));
+    }
     function caretAt(range, text, offset) {
         let caret = 0;
-        while (caret < text.length && range.at + range.pack(text.slice(0, caret)).length < offset) caret++;
+        while (caret < text.length && placeIn(range, text, caret) < offset) caret++;
         return caret;
     }
 
@@ -810,7 +836,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
             const bare = value === range.text && range.bare !== undefined;
             // The added line is no place in the document yet.
             const most = bare ? range.at + range.pack(range.bare).length : Infinity;
-            const at = (n) => Math.min(most, range.at + range.pack(value.slice(0, n)).length);
+            const at = (n) => Math.min(most, placeIn(range, value, n));
             const onLine = bare && selectionStart === range.line && selectionEnd === range.line;
             return { from: at(selectionStart), to: at(selectionEnd), onLine };
         };
@@ -833,7 +859,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         area.setSelectionRange(caret, caret);
         if (text !== range.text) {
             const packed = range.pack(text);
-            desk.writeText(range.at, range.end, packed, 'step', { from: range.at, to: range.at }, offsets());
+            desk.writeText(range.at, range.end, packed, 'step', range.before, offsets());
             range.end = range.at + packed.length;
         }
     }
@@ -847,6 +873,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
             span.remove();
         }
         area.remove();
+        dropDraft();
         if (!host && !field) preview.style.setProperty('--covered', '0px');
         if (desk.catchUp()) show();
     }
@@ -876,13 +903,14 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         const at = { ch: '\0', src: '\0', marks: units[index - 1]?.marks || [] };
         const text = slot.lead + emit([...units.slice(0, index), at, ...units.slice(index)], { escape: 'fresh' }) + slot.trail;
         desk.slot = slot;
+        const before = desk.caret();
         unmount();
         desk.slot = null;
         show();
         const leaf = slot.leaf ? current(slot.leaf) : desk.leafAt(slot.at);
         const el = draft || leaf?.el;
         openSource({
-            leaf, name: NAMES.source, at: slot.at, end: slot.end,
+            leaf, name: NAMES.source, at: slot.at, end: slot.end, before,
             text: desk.doc.source.slice(slot.at, slot.end),
             pack: (now) => (slot.kind === 'cell' ? now.replace(/\s*\n\s*/g, ' ') : now), hidden: [el], after: el,
         }, { inside: text.indexOf('\0') }, text.replace('\0', ''));
@@ -906,7 +934,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
             const near = desk.leafAt(Math.max(0, next.at - 1));
             const from = [wasDraft, base, near].find((one) => one?.el?.isConnected);
             // At the start of the document the nearest piece stands behind it.
-            placeDraft(from && from === near && placeOf(near) >= next.at ? 'before' : side, from);
+            placeDraft(from && from === near && near !== base && placeOf(near) >= next.at ? 'before' : side, from);
         }
         if (wasDraft) (wasDraft.el.closest('[data-draft]') || wasDraft.el).remove();
         if (next.leaf) draft = null;
@@ -946,10 +974,12 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
 
     const kindOf = (type = '') => (type.startsWith('delete') ? 'delete' : /^insert(?:Text|CompositionText|ReplacementText)$/.test(type) ? 'type' : 'step');
 
+    const shownText = () => leavesOf(host).map((node) => (node.nodeType === 3 ? node.data : node.nodeName === 'BR' ? '\n' : '\ufffc')).join('');
+
     // What the browser itself put into the piece (an input method, autocorrect).
     function takeTyped(event) {
         const { units } = desk.slot;
-        const text = leavesOf(host).map((node) => (node.nodeType === 3 ? node.data : node.nodeName === 'BR' ? '\n' : '\ufffc')).join('');
+        const text = shownText();
         const was = units.map((unit) => unit.ch).join('');
         const now = was.endsWith('\n') || !text.endsWith('\n') ? text : text.slice(0, -1);
         const selection = event ? null : { from: textOffset(desk.from), to: textOffset(desk.to) };
@@ -965,6 +995,40 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         if (pictures && event?.inputType === 'deleteContentBackward' && desk.from === desk.to
             && removed.startsWith(' ') && units[from - 1]?.atom && from < desk.from - 1) from++;
         change(() => desk.replace(from, unitIndex(over), typed.replace(/\u00a0/g, ' '), typed ? 'type' : 'delete'));
+    }
+
+    // What an input method made of a word that stood in the piece. The browser can
+    // fold or drop the spaces around it, so only the word is taken from the page.
+    function takeStanding(old, text) {
+        const plain = (string) => string.replace(/\u00a0/g, ' ');
+        const bare = (string) => string.replace(/\s/g, '');
+        const [was, now, typed] = [desk.slot.units.map((unit) => unit.ch).join(''), shownText(), text].map(plain);
+        const start = textOffset(desk.from);
+        let place = -1;
+        for (let n = was.indexOf(old); n !== -1; n = was.indexOf(old, n + 1)) {
+            const isIt = bare(was.slice(0, n) + typed + was.slice(n + old.length)) === bare(now);
+            if (isIt && (place < 0 || Math.abs(n - start) < Math.abs(place - start))) place = n;
+        }
+        if (place < 0) return takeTyped();
+        // The space a picked suggestion ends in is a change of its own: with it the
+        // marks between the two would be typed over.
+        const space = /\s$/.test(typed) && !/\s$/.test(old);
+        const next = space ? typed.slice(0, -1) : typed;
+        const inside = start - place;
+        const { at, end, text: letters } = difference(old, next, inside >= 0 && inside <= old.length ? { from: inside, to: inside } : null);
+        // The caret can stand inside the word, or behind letters it had before.
+        const { focusNode, focusOffset } = getSelection();
+        const shown = place && !now.startsWith(typed, place) ? place - 1 : place;
+        const caret = host.contains(focusNode) ? lengthTo(focusNode, focusOffset) - shown : -1;
+        const goOn = place + (caret >= 0 && caret < next.length ? caret : next.length);
+        // As the browser draws it: new letters look like the first of those they replace.
+        if (at !== end) desk.pending = desk.slot.units[unitIndex(place + at)].marks;
+        else if (place + at !== start) desk.pending = null;
+        if (at !== end || letters) change(() => desk.replace(unitIndex(place + at), unitIndex(place + end), letters, letters || space ? 'type' : 'delete', goOn));
+        if (!host) return;
+        desk.select(unitIndex(goOn));
+        if (space) change(() => desk.type(' '));
+        else drawOpen();
     }
 
     /* ---------- keys ---------- */
@@ -998,8 +1062,10 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
         const type = e.inputType;
         if (!e.cancelable || type === 'insertCompositionText') return;
         if (word || e.isComposing) {
-            // Letters are the input method's. A new line, a style or undo ends its word.
-            if (!/^(?:insert(?:Paragraph|LineBreak|From(?!Composition))|format|history)/.test(type)) return;
+            // Letters are the input method's. A new line, a style or undo ends its word,
+            // and so does Backspace before a word it only took up.
+            const isBefore = word && !word.hasInput && /^delete(?!Composition)/.test(type);
+            if (!isBefore && !/^(?:insert(?:Paragraph|LineBreak|From(?!Composition))|format|history)/.test(type)) return;
             settle();
             if (e.target !== host) return e.preventDefault();
         }
@@ -1038,10 +1104,13 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
             next.before(spot);
             getSelection().collapse(spot, 1);
         }
-        compose(piece, (text) => {
+        compose(piece, ({ text, old, hasInput }) => {
             if (host !== piece) return;
             if (spot) spot.data = spot.data.replace('\u200b', '');
-            if (!isPlain || typeof text !== 'string') takeTyped();
+            // Taken up and let go again.
+            if (old && !hasInput) return;
+            if (!isPlain || old === null || typeof text !== 'string') takeTyped();
+            else if (old) takeStanding(old, text);
             else if (text) change(() => desk.replace(desk.from, desk.to, text, 'type'));
             else drawOpen();
         });
@@ -1238,7 +1307,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
 
     function rewind(forward) {
         settle();
-        if (draft && !desk.slot.leaf && !desk.slot.units.length) return leaveDraft();
+        if (draft && host && !desk.slot.leaf && !desk.slot.units.length) return leaveDraft();
         const inEditor = document.activeElement === input || !preview.checkVisibility();
         const { history } = desk;
         if (!(forward ? history.undone : history.done).length) return;
@@ -1283,6 +1352,8 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
                 e.preventDefault();
                 return rewind(e.inputType === 'historyRedo');
             }
+            // A word only taken up has no part in a key like Enter.
+            if (composing() && !word.hasInput && !/Composition/.test(e.inputType)) finish();
             if (!composing()) before = offsets();
         });
         area.addEventListener('compositionstart', () => {
@@ -1442,8 +1513,8 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onIn
             const points = [[selection.anchorNode, selection.anchorOffset], [selection.focusNode, selection.focusOffset]].map((point) => clip(a.el, ...point));
             if (a.el !== host) return openSelected(a, points);
             host.contentEditable = 'true';
-            selection.setBaseAndExtent(...points[0], ...points[1]);
-            return host.focus({ preventScroll: true });
+            host.focus({ preventScroll: true });
+            return selectTexts(points.map((point) => textTo(host, ...point)), isSeries);
         }
         if (host?.contains(target)) {
             settle();
