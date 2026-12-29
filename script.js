@@ -1,4 +1,4 @@
-import { showToast, initSidebar, initCodeCopy, initTables, initScrollFade, initTabs } from './ui.js';
+import { showToast, initSidebar, initDrawer, initCodeCopy, initTables, initScrollFade, initTabs } from './ui.js';
 import {
     resolveTab, saveDocument as persistDocument, touchTabLease, releaseLease, backfillMtimes,
 } from './store.js';
@@ -50,8 +50,8 @@ import { difference } from './session.js';
     const copyMdBtn = $('#copyMdBtn');
     const downloadMdBtn = $('#downloadMdBtn');
     const tocContent = $('#tocContent');
-    const sidebarEl = $('#contentsPanel');
-    const contentsTip = $('#tip-contents');
+    const sidebarEl = $('#sidebar');
+    const tocTip = $('#tocTip');
     const scrollToTopBtn = $('#scrollToTop');
     const titleInput = $('#titleInput');
     const editorHighlight = $('#editorHighlight');
@@ -632,11 +632,9 @@ just start typing :3`;
         heading.appendChild(btn);
     }
 
-    const sidebarToggle = $('#sidebarToggle');
     const fileTools = $('#fileTools');
     const fileToggle = $('#fileToggle');
     const narrow = matchMedia('(max-width: 768px)');
-    const wide = matchMedia('(min-width: 1024px)');
     const title = $('.document-title');
     const actions = $('.file-tools');
     function layoutTools() {
@@ -660,9 +658,6 @@ just start typing :3`;
     });
 
     let tocItems = [];
-    let contentsFolded = storage.get('meowmd_contents') === 'folded';
-    let narrowOpen = false;
-    let contentsExitTimer = 0;
 
     function editorMirror(cs) {
         const mirror = document.createElement('div');
@@ -673,20 +668,36 @@ just start typing :3`;
         mirror.style.width = input.clientWidth + 'px';
         return mirror;
     }
-    function scrollEditorToOffset(offset) {
+    function scrollEditorToOffset(offset, inset) {
         const cs = getComputedStyle(input);
         const mirror = editorMirror(cs);
         mirror.appendChild(document.createTextNode(input.value.slice(0, offset)));
         const marker = document.createElement('span');
-        marker.textContent = input.value.charAt(offset) || '\u200b';
+        const ch = input.value.charAt(offset);
+        marker.textContent = ch && ch !== '\n' ? ch : '\u200b';
         mirror.appendChild(marker);
         document.body.appendChild(mirror);
-        const top = marker.getBoundingClientRect().top - mirror.getBoundingClientRect().top - parseFloat(cs.paddingTop);
+        const top = marker.getBoundingClientRect().top - mirror.getBoundingClientRect().top;
         mirror.remove();
-        input.scrollTop = Math.max(0, top);
+        input.scrollTop = Math.max(0, top - (inset ?? parseFloat(cs.paddingTop)));
     }
-    function editorTopOffset() {
-        if (!input.value) return 0;
+    let headingLayout = null;
+    function markdownLayout() {
+        const text = input.value, width = input.clientWidth;
+        if (headingLayout?.text === text && headingLayout.width === width) return headingLayout;
+        const cs = getComputedStyle(input), mirror = editorMirror(cs);
+        const node = document.createTextNode(text + 'x\nx');
+        mirror.appendChild(node);
+        document.body.appendChild(mirror);
+        const base = mirror.getBoundingClientRect().top, range = document.createRange();
+        const topAt = (at) => { range.setStart(node, at); range.setEnd(node, at + 1); return range.getBoundingClientRect().top - base; };
+        const offsets = sourceHeadingOffsets(text), tops = offsets.map(topAt);
+        const lineHeight = topAt(text.length + 2) - topAt(text.length);
+        mirror.remove();
+        return (headingLayout = { text, width, offsets, tops, lineHeight });
+    }
+    function editorTop() {
+        if (!input.value) return { offset: 0, y: 0 };
         const cs = getComputedStyle(input);
         const mirror = editorMirror(cs);
         const text = document.createTextNode(input.value);
@@ -704,8 +715,11 @@ just start typing :3`;
             if (range.getBoundingClientRect().top - base >= target - 1) hi = mid;
             else lo = mid + 1;
         }
+        const range = document.createRange();
+        range.setStart(text, lo); range.setEnd(text, lo + 1);
+        const y = range.getBoundingClientRect().top - base - target;
         mirror.remove();
-        return lo;
+        return { offset: lo, y };
     }
 
     function previewPlace() {
@@ -719,11 +733,11 @@ just start typing :3`;
     }
     function captureReading() {
         return editorContainer.dataset.mode === 'markdown'
-            ? { editorTop: editorTopOffset() }
+            ? { editorTop: editorTop() }
             : previewPlace();
     }
     function restoreReading(place) {
-        if (place?.editorTop !== undefined) scrollEditorToOffset(place.editorTop);
+        if (place?.editorTop !== undefined) scrollEditorToOffset(place.editorTop.offset, place.editorTop.y);
         else restorePreviewPlace(place);
     }
     let readingRaf = 0;
@@ -734,17 +748,18 @@ just start typing :3`;
         clearTimeout(readingTimer);
         restoreReading(place);
         if (place.editorTop !== undefined && input.value.length > 80000) {
-            readingTimer = setTimeout(() => restoreReading(place), ms);
+            readingTimer = setTimeout(() => { restoreReading(place); scheduleTocActive(); }, ms);
             return;
         }
         const until = performance.now() + ms;
         const read = () => (place.editorTop !== undefined ? input.scrollTop : preview.scrollTop);
         let expected = read();
         const tick = () => {
-            if (Math.abs(read() - expected) > 2) { readingRaf = 0; return; }
+            if (Math.abs(read() - expected) > 2) { readingRaf = 0; scheduleTocActive(); return; }
             restoreReading(place);
             expected = read();
             readingRaf = performance.now() < until ? requestAnimationFrame(tick) : 0;
+            if (!readingRaf) scheduleTocActive();
         };
         readingRaf = requestAnimationFrame(tick);
     }
@@ -753,29 +768,40 @@ just start typing :3`;
         const value = parseFloat(raw) || 0;
         return (raw.endsWith('ms') ? value : value * 1000) + 60;
     }
-    function animMs(el) {
-        return (parseFloat(getComputedStyle(el).animationDuration) || 0) * 1000 + 20;
-    }
 
-    function contentsExpanded() {
-        return wide.matches ? (!contentsFolded && tocItems.length > 0) : narrowOpen;
-    }
-    function syncContentsUi() {
-        const open = contentsExpanded();
-        sidebarToggle.setAttribute('aria-expanded', String(open));
-        if (contentsTip) contentsTip.textContent = open ? 'close contents' : 'open contents';
-    }
-    function updateTocActive() {
-        if (!tocItems.length || editorContainer.dataset.mode === 'markdown') return;
-        const top = preview.getBoundingClientRect().top + 48;
+    function activeTocItem() {
+        if (editorContainer.dataset.mode === 'markdown') {
+            const layout = markdownLayout();
+            const scrollable = input.scrollHeight > input.clientHeight + 2;
+            if (scrollable && input.scrollTop + input.clientHeight >= input.scrollHeight - 2) return tocItems[tocItems.length - 1];
+            const edge = input.scrollTop - 1 + layout.lineHeight;
+            return tocItems.findLast((item) => layout.tops[item.index] !== undefined && layout.tops[item.index] < edge) || tocItems[0];
+        }
+        const cs = getComputedStyle(preview);
+        const top = preview.getBoundingClientRect().top
+            + (parseFloat(cs.scrollPaddingTop) || 0)
+            + (parseFloat(getComputedStyle(tocItems[0].el).scrollMarginTop) || 0) + 2;
         const scrollable = preview.scrollHeight > preview.clientHeight + 2;
         const atBottom = scrollable
             && preview.scrollTop + preview.clientHeight >= preview.scrollHeight - 2;
-        const active = atBottom
+        return atBottom
             ? tocItems[tocItems.length - 1]
             : tocItems.findLast(item => item.el.getBoundingClientRect().top <= top) || tocItems[0];
+    }
+    function keepActiveInView(active) {
+        const link = active?.link || tocContent.querySelector('.nav-item.active');
+        const box = sidebarEl.querySelector('.sidebar-nav');
+        if (!box || !link || box.scrollHeight <= box.clientHeight) return;
+        const row = link.getBoundingClientRect(), bound = box.getBoundingClientRect();
+        if (row.top < bound.top) box.scrollTop -= bound.top - row.top;
+        else if (row.bottom > bound.bottom) box.scrollTop += row.bottom - bound.bottom;
+    }
+    function updateTocActive() {
+        if (!tocItems.length) return;
+        const active = activeTocItem();
         const current = tocContent.querySelector('.nav-item.active');
         if (current === active?.link) return;
+        if (active) keepActiveInView(active);
         if (current) {
             current.classList.remove('active');
             current.removeAttribute('aria-current');
@@ -783,91 +809,93 @@ just start typing :3`;
         if (active) {
             active.link.classList.add('active');
             active.link.setAttribute('aria-current', 'true');
-            if (contentsExpanded()) {
-                const row = active.link.getBoundingClientRect();
-                const box = (wide.matches ? tocContent : sidebarEl).getBoundingClientRect();
-                if (row.top < box.top || row.bottom > box.bottom) active.link.scrollIntoView({ block: 'nearest' });
-            }
         }
     }
-    function applyContentsList() {
-        if (wide.matches) {
-            document.documentElement.dataset.contents = contentsFolded ? 'folded' : 'open';
-            sidebarEl.hidden = sidebarToggle.hidden = tocItems.length === 0;
-        } else {
-            sidebarToggle.hidden = false;
-        }
-        syncContentsUi();
+    new ResizeObserver(() => keepActiveInView()).observe(sidebarEl.querySelector('.sidebar-nav'));
+    let foldPlace = null;
+    let autoFold = false;
+    sidebarEl.addEventListener('click', (event) => { if (event.target.closest('.sidebar-collapse')) foldPlace = captureReading(); }, true);
+    sidebarEl.addEventListener('click', (event) => {
+        if (!event.target.closest('.sidebar-collapse')) return;
+        const folded = sidebarEl.classList.contains('rail');
+        if (!autoFold) storage.set('meowmd_contents', folded ? 'folded' : 'open');
+        document.documentElement.dataset.contents = folded ? 'folded' : 'open';
         updateTocActive();
+        if (foldPlace) holdReading(foldPlace, transitionMs(sidebarEl));
+        foldPlace = null;
+    });
+    const foldedRange = matchMedia('(min-width: 769px) and (max-width: 1023px)'), wideRange = matchMedia('(min-width: 1024px)');
+    function applyWidthDefault() {
+        const stored = storage.get('meowmd_contents');
+        if (stored === 'open' || stored === 'folded' || foldedRange.matches === sidebarEl.classList.contains('rail')) return;
+        autoFold = true;
+        sidebarEl.querySelector('.sidebar-collapse').click();
+        autoFold = false;
     }
-    function syncContentsMode() {
-        sidebarEl.classList.toggle('popover', !wide.matches);
-        sidebarEl.classList.toggle('card', wide.matches);
-        clearTimeout(contentsExitTimer);
-        sidebarEl.classList.remove('closing');
-        if (wide.matches) narrowOpen = false;
-        else sidebarEl.hidden = true;
-        applyContentsList();
+    for (const range of [foldedRange, wideRange]) range.addEventListener('change', applyWidthDefault);
+
+    let tipRow = null;
+    let tipTimer = 0;
+    let tipHold = 0;
+    let tocPointer = '';
+    function hideTocTip() {
+        clearTimeout(tipTimer);
+        tipRow?.removeAttribute('aria-describedby');
+        tipRow = null;
+        tipHold = 0;
+        if (tocTip) tocTip.hidden = true;
     }
-    function openContentsPanel() {
-        clearTimeout(contentsExitTimer);
-        sidebarEl.classList.remove('closing');
-        sidebarEl.hidden = false;
-        narrowOpen = true;
-        syncContentsUi();
-        updateTocActive();
-        sidebarEl.querySelector('.nav-item[aria-current="true"], .nav-item')?.focus({ preventScroll: true });
+    function tipWanted(row) {
+        if (sidebarEl.classList.contains('rail') && !narrow.matches) return true;
+        const label = row.querySelector('.truncate');
+        return !!label && label.scrollWidth > label.clientWidth + 1;
     }
-    function closeContentsPanel(refocus) {
-        if (!narrowOpen) return;
-        narrowOpen = false;
-        syncContentsUi();
-        sidebarEl.classList.add('closing');
-        clearTimeout(contentsExitTimer);
-        contentsExitTimer = setTimeout(() => {
-            sidebarEl.hidden = true;
-            sidebarEl.classList.remove('closing');
-        }, animMs(sidebarEl));
-        if (refocus) sidebarToggle.focus({ preventScroll: true });
+    function showTocTip() {
+        if (!tipRow || !tipRow.isConnected || !tipWanted(tipRow)) return hideTocTip();
+        const r = tipRow.getBoundingClientRect();
+        const label = tipRow.querySelector('.truncate');
+        tocTip.textContent = label ? label.textContent : '';
+        tocTip.hidden = false;
+        const { offsetWidth: w, offsetHeight: h } = tocTip;
+        // Beside the column it covers no other row; a drawer can leave no room there.
+        const beside = sidebarEl.getBoundingClientRect().right + 8;
+        const fits = beside + w <= innerWidth - 8;
+        const below = !fits && r.top - 8 - h < 8;
+        tocTip.classList.toggle('below', below);
+        const top = fits ? Math.max(8, Math.min(r.top + r.height / 2 - h / 2, innerHeight - 8 - h)) : below ? r.bottom + 8 : r.top - 8 - h;
+        const left = fits ? beside : Math.max(8, Math.min(r.left + r.width / 2 - w / 2, innerWidth - 8 - w));
+        tocTip.style.left = Math.round(left) + 'px';
+        tocTip.style.top = Math.round(top) + 'px';
+        tipRow.setAttribute('aria-describedby', 'tocTip');
     }
-    sidebarToggle.addEventListener('click', () => {
-        if (wide.matches) {
-            if (!tocItems.length) return;
-            const place = captureReading();
-            contentsFolded = !contentsFolded;
-            storage.set('meowmd_contents', contentsFolded ? 'folded' : 'open');
-            document.documentElement.dataset.contents = contentsFolded ? 'folded' : 'open';
-            syncContentsUi();
-            const ms = transitionMs(sidebarEl);
-            holdReading(place, ms);
-            if (!contentsFolded) {
-                updateTocActive();
-                setTimeout(updateTocActive, ms);
-            }
-        } else if (narrowOpen) {
-            closeContentsPanel(false);
-        } else {
-            openContentsPanel();
-        }
+    function showTapTip(row) {
+        hideTocTip();
+        tipRow = row;
+        showTocTip();
+        tipHold = performance.now() + 2000; tipTimer = setTimeout(hideTocTip, 2000);
+    }
+    tocContent.addEventListener('pointerover', (event) => {
+        tocPointer = event.pointerType;
+        const row = event.pointerType === 'mouse' ? event.target.closest('.nav-item') : null;
+        if (!row || row === tipRow) return;
+        hideTocTip();
+        if (tipWanted(row)) { tipRow = row; tipTimer = setTimeout(showTocTip, 300); }
     });
-    document.addEventListener('pointerdown', (e) => {
-        if (narrowOpen && !sidebarEl.contains(e.target) && !sidebarToggle.contains(e.target)) closeContentsPanel(false);
+    tocContent.addEventListener('pointerout', (event) => {
+        const row = event.target.closest('.nav-item');
+        if (!row || row !== tipRow || (event.relatedTarget && row.contains(event.relatedTarget))) return;
+        hideTocTip();
     });
-    document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && narrowOpen) {
-            e.stopPropagation();
-            closeContentsPanel(true);
-        }
+    tocContent.addEventListener('focusin', (event) => {
+        const row = event.target.closest('.nav-item');
+        if (!row || !row.matches(':focus-visible')) return;
+        hideTocTip(); tipRow = row; showTocTip();
     });
-    sidebarEl.addEventListener('focusout', (event) => {
-        if (!narrowOpen || !event.relatedTarget || sidebarEl.contains(event.relatedTarget)) return;
-        if (event.relatedTarget !== sidebarToggle) closeContentsPanel(false);
-    });
-    wide.addEventListener('change', () => {
-        const place = editorContainer.dataset.mode === 'markdown' ? null : previewPlace();
-        syncContentsMode();
-        restorePreviewPlace(place);
-    });
+    tocContent.addEventListener('focusout', (event) => { if (event.target.closest('.nav-item') === tipRow) hideTocTip(); });
+    document.addEventListener('keydown', (event) => { if (event.key === 'Escape') hideTocTip(); });
+    document.addEventListener('pointerdown', (event) => { if (!sidebarEl.contains(event.target)) hideTocTip(); }, true);
+    addEventListener('scroll', () => { if (performance.now() >= tipHold) hideTocTip(); }, true);
+    addEventListener('resize', hideTocTip);
 
     function protectPageIds() {
         const used = new Set(pageIds);
@@ -893,8 +921,8 @@ just start typing :3`;
 
     const slugged = new WeakSet();
     function buildToc() {
-        const headings = Array.from(previewBody.querySelectorAll('h1, h2, h3, h4, h5, h6'))
-            .filter((h) => !h.closest('section.footnotes'));
+        const allHeadings = Array.from(previewBody.querySelectorAll('h1, h2, h3, h4, h5, h6'));
+        const headings = allHeadings.filter((h) => !h.closest('section.footnotes'));
         const items = [];
         // A heading that stayed on the page is named anew, as a reload would.
         headings.forEach((h) => { if (slugged.has(h)) h.removeAttribute('id'); });
@@ -902,13 +930,15 @@ just start typing :3`;
         tocItems = items;
         if (headings.length === 0) {
             tocContent.innerHTML = '<p class="toc-empty">start typing to see headings...</p>';
-            applyContentsList();
+            hideTocTip();
+            updateTocActive();
             return;
         }
 
         const usedIds = new Set(pageIds);
         previewBody.querySelectorAll('[id]').forEach((el) => usedIds.add(el.id));
-        headings.forEach((heading, index) => {
+        headings.forEach((heading) => {
+            const index = allHeadings.indexOf(heading);
             const text = heading.textContent.trim();
             if (!text) return;
             if (!heading.id) {
@@ -926,12 +956,12 @@ just start typing :3`;
             btn.className = `nav-item toc-level-${level}`;
             btn.type = 'button';
             const span = document.createElement('span');
+            span.className = 'truncate';
             span.textContent = text;
             btn.appendChild(span);
-            btn.addEventListener('click', () => {
-                if (!wide.matches) closeContentsPanel(false);
+            const click = (event) => {
                 if (editorContainer.dataset.mode === 'markdown') {
-                    const offset = sourceHeadingOffsets(input.value)[index];
+                    const offset = markdownLayout().offsets[index];
                     if (offset === undefined) console.warn(`meowmd: no source heading for "${text}"`);
                     else scrollEditorToOffset(offset);
                     input.focus({ preventScroll: true });
@@ -939,27 +969,38 @@ just start typing :3`;
                     preview.focus({ preventScroll: true });
                     heading.scrollIntoView({ block: 'start' });
                 }
-            });
-            items.push({ el: heading, link: btn, level });
+                updateTocActive();
+                if ((event.pointerType || tocPointer) === 'touch' && sidebarEl.classList.contains('rail') && !narrow.matches) showTapTip(btn);
+            };
+            items.push({ el: heading, link: btn, level, index, click });
         });
 
         tocContent.innerHTML = '';
         items.forEach((it) => tocContent.appendChild(it.link));
 
+        hideTocTip();
         initSidebar();
-        applyContentsList();
+        initDrawer();
+        items.forEach((it) => it.link.addEventListener('click', it.click));
+        updateTocActive();
     }
 
     let tocScrollQueued = false;
-    preview.addEventListener('scroll', () => {
-        if (!tocScrollQueued) {
-            tocScrollQueued = true;
-            requestAnimationFrame(() => {
-                tocScrollQueued = false;
-                if (tocItems.length) updateTocActive();
-            });
-        }
-    }, { passive: true });
+    function scheduleTocActive() {
+        if (tocScrollQueued) return;
+        tocScrollQueued = true;
+        requestAnimationFrame(() => {
+            tocScrollQueued = false;
+            if (tocItems.length) updateTocActive();
+        });
+    }
+    preview.addEventListener('scroll', scheduleTocActive, { passive: true });
+    input.addEventListener('scroll', () => { if (editorContainer.dataset.mode === 'markdown' && !readingRaf) scheduleTocActive(); }, { passive: true });
+    let inputResizeTimer = 0;
+    new ResizeObserver(() => { clearTimeout(inputResizeTimer); inputResizeTimer = setTimeout(scheduleTocActive, 80); }).observe(input);
+    const refreshHeadingLayout = () => { headingLayout = null; scheduleTocActive(); };
+    document.fonts?.addEventListener('loadingdone', refreshHeadingLayout);
+    document.fonts?.ready.then(refreshHeadingLayout);
 
     /* ---------- code blocks ---------- */
     preview.addEventListener('click', (e) => {
@@ -1432,7 +1473,6 @@ just start typing :3`;
     Object.keys(LANGUAGE_ALIASES).forEach((alias) => aliasLanguage(alias, LANGUAGE_ALIASES[alias]));
     setWidth(widthStep, false);
     initTabs(document);
-    syncContentsMode();
     const modeKey = () => (narrow.matches ? 'meowmd_mode_narrow' : 'meowmd_mode');
     const savedMode = storage.get(modeKey());
     const initialMode = modeBtns.find(btn => btn.dataset.mode === savedMode)

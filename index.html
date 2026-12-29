@@ -40,12 +40,16 @@
     <script defer src="vendor/prism/components/prism-toml.min.js"></script>
     <script defer src="vendor/prism/components/prism-yaml.min.js"></script>
     <script>
+        let contents = null;
         try {
             if (localStorage.getItem('cloudy-theme') === 'light') document.documentElement.dataset.theme = 'light';
             const width = localStorage.getItem('meowmd_width');
             if (width === '65' || width === '90') document.documentElement.dataset.width = width;
-            if (localStorage.getItem('meowmd_contents') === 'folded') document.documentElement.dataset.contents = 'folded';
+            contents = localStorage.getItem('meowmd_contents');
         } catch { /* storage disabled */ }
+        if (contents === 'folded' || (contents !== 'open' && matchMedia('(min-width: 769px) and (max-width: 1023px)').matches)) {
+            document.documentElement.dataset.contents = 'folded';
+        }
     </script>
     <link rel="stylesheet" href="tokens.css">
     <link rel="stylesheet" href="components.css">
@@ -245,16 +249,34 @@
 
     <a class="skip-link" href="#mainCol">skip to content</a>
 
+    <div class="sidebar-overlay" id="sidebar-overlay"></div>
+
+    <div class="layout">
+        <nav class="sidebar" id="sidebar" aria-label="document contents">
+            <script>if (document.documentElement.dataset.contents === 'folded') document.currentScript.parentElement.classList.add('rail');</script>
+            <div class="sidebar-logo">
+                <span class="sidebar-home">
+                    <span class="sona sona-bare"><img src="favicon.svg" alt=""></span>
+                    <span class="logo-name">meowmd</span>
+                </span>
+                <button class="sidebar-collapse" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="close contents" data-label-collapse="close contents" data-label-expand="open contents">
+                    <svg aria-hidden="true"><use href="#i-chevron-left"/></svg>
+                </button>
+            </div>
+            <div class="sidebar-nav">
+                <div class="nav-group">
+                    <div class="nav-group-label">contents</div>
+                    <div id="tocContent"></div>
+                </div>
+            </div>
+        </nav>
+        <div class="main">
     <header class="app-bar">
         <div class="document-tools">
-            <span class="tooltip-wrap">
-                <button class="btn btn-secondary" id="sidebarToggle" aria-expanded="false" aria-controls="contentsPanel" aria-label="contents" aria-describedby="tip-contents">
-                    <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg><span>contents</span>
-                </button>
-                <span class="popover tooltip" id="tip-contents" role="tooltip" hidden>open contents</span>
-            </span>
+            <button class="btn btn-icon" id="hamburger-btn" type="button" aria-label="open contents" aria-controls="sidebar" aria-expanded="false">
+                <svg aria-hidden="true"><use href="#i-menu"/></svg>
+            </button>
             <label class="document-title">
-                <img src="favicon.svg" alt="meowmd" width="28" height="28">
                 <span class="sr-only">document title</span>
                 <input type="text" id="titleInput" class="input name-field" placeholder="untitled" spellcheck="false" autocomplete="off">
             </label>
@@ -306,12 +328,6 @@
         </div>
     </header>
     <main class="editor-area" id="mainCol" tabindex="-1">
-        <nav class="contents" id="contentsPanel" aria-label="document contents" hidden>
-            <div class="contents-inner">
-                <div class="nav-group-label">contents</div>
-                <div id="tocContent" data-scroll-fade></div>
-            </div>
-        </nav>
         <div class="editor-shell" id="editorContainer" data-mode="split">
             <section class="card input-pane" id="inputPane" aria-label="markdown editor">
                 <div class="editor-highlight-wrap">
@@ -341,6 +357,8 @@
             </section>
         </div>
     </main>
+        </div>
+    </div>
 
     <span class="tooltip-wrap scroll-to-top-wrap">
         <button class="btn btn-icon scroll-to-top" id="scrollToTop" type="button" aria-label="back to top" aria-describedby="tip-top">
@@ -350,6 +368,7 @@
     </span>
 
     <div class="toast-stack" id="toast-stack"></div>
+    <span class="popover tooltip" id="tocTip" role="tooltip" hidden></span>
 
     <script type="module" src="script.js"></script>
     <script type="module" src="cursor.js"></script>
