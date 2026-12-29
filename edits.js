@@ -24,6 +24,16 @@ function chunkAt({ chunks }, offset) {
 
 // `reader` everywhere below: see the Session's.
 
+// The whole source, whatever is in it: one the parser throws on is a block without pieces.
+function readAll(marked, source) {
+    try { return readSource(marked, source); } catch (error) {
+        console.error(error);
+        // The footnote plugin would take the next source for a part of this one.
+        marked.defaults.walkTokens?.call(marked, { type: 'space' });
+        return { source, chunks: [{ start: 0, text: source, read: source, defs: '', tokens: [], leaves: [] }], links: {}, notes: null, math: false, unread: true };
+    }
+}
+
 const noteRefs = (tokens = []) => tokens.flatMap((token) => (token.type === 'footnoteRef' ? [token] : noteRefs(token.tokens)));
 
 // Reads the source again with at..end replaced by `text`: only the blocks it
@@ -45,7 +55,8 @@ export function reread(marked, doc, at, end, text) {
         const hadNotes = notes(doc.source.slice(start, stop(hi)));
         const hasNotes = notes(region);
         if (hadNotes !== hasNotes || hasNotes.includes(':')) break;
-        const read = readSource(marked, region, { links: doc.links, notes: copyNotes(doc.notes) });
+        let read;
+        try { read = readSource(marked, region, { links: doc.links, notes: copyNotes(doc.notes) }); } catch { break; }
         const same = (n, m) => read.chunks.at(n).text === old.at(m).text
             && read.chunks.at(n).tokens[0]?.type === old.at(m).tokens[0]?.type;
         const okLo = lo === 0 || same(0, 0);
@@ -66,7 +77,7 @@ export function reread(marked, doc, at, end, text) {
         for (const chunk of read.chunks) chunk.start += start;
         return { ...edit, from: lo, to: hi + 1, old, chunks: read.chunks };
     }
-    const read = readSource(marked, source);
+    const read = readAll(marked, source);
     return { ...edit, from: 0, to: chunks.length, old: chunks, chunks: read.chunks, whole: read };
 }
 
@@ -81,7 +92,7 @@ export function applyPatch(doc, patch) {
             Object.entries(links || {}), (notes?.items || []).map((item) => [item.label, item.raw, item.refs.length]),
         ]);
         patch.all = shared(doc) !== shared(whole);
-        Object.assign(doc, { links: whole.links, notes: patch.all ? copyNotes(whole.notes) : doc.notes, math: whole.math });
+        Object.assign(doc, { links: whole.links, notes: patch.all ? copyNotes(whole.notes) : doc.notes, math: whole.math, unread: whole.unread });
     }
     const kept = new Map();
     if (!patch.all) {
@@ -111,7 +122,7 @@ function copyNotes(notes) {
 }
 
 export function openDoc(marked, source) {
-    const doc = readSource(marked, source);
+    const doc = readAll(marked, source);
     return { ...doc, notes: copyNotes(doc.notes) };
 }
 

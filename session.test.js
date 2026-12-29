@@ -321,6 +321,21 @@ test('a move inside an opened source starts a new undo step', () => {
     assert.equal(session.text, '```\nmoon\n```');
 });
 
+test('a text the parser throws on is still the document, and undo leads out of it', (t) => {
+    t.mock.method(console, 'error', () => {});
+    const good = 'see[^1]\n\n[^1]: note\n';
+    const deep = `${'>'.repeat(20000)} x\n${good}`;
+    const session = open(good);
+    session.note(deep, 'step', null, null);
+    session.catchUp();
+    assert.equal(session.leaves().length, 0);
+    assert.ok(session.text === deep);
+    session.undo();
+    assert.equal(session.text, good);
+    assert.deepEqual(session.leaves().map((leaf) => leaf.kind), ['para', 'note']);
+    assert.ok(open(deep).text === deep);
+});
+
 test('nothing is written that the page would show otherwise, or over a newer text', () => {
     const refusing = open('one\n\ntwo\n', { shows: () => false }).at('one');
     assert.equal(refusing.type('X'), false);

@@ -504,13 +504,7 @@ just start typing :3`;
             previewBody.innerHTML = '<p>editor libraries failed to load. hard refresh?</p>';
             return;
         }
-        try {
-            typing.render();
-        } catch (err) {
-            console.error(err);
-            typing = startTyping();
-            previewBody.innerHTML = '<p>could not parse markdown.</p>';
-        }
+        typing.render();
         syncEmptyNote();
     }
 
@@ -560,6 +554,7 @@ just start typing :3`;
         onDrawn: blocksDrawn,
         onInput: () => textChanged(),
         onText: writeEditor,
+        onUnread() { previewBody.innerHTML = '<p>could not parse markdown.</p>'; },
         onTyped(kind) {
             syncEmptyNote();
             if (kind === 'head' || outlineTimer) scheduleOutline();
