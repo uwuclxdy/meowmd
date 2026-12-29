@@ -1007,11 +1007,13 @@ just start typing :3`;
     function syncWidthSteps() {
         const limit = remPx(43);
         const pane = previewPane.clientWidth;
-        const prose = previewBody.clientWidth;
-        const normal = Math.min(limit, prose);
+        // The document is only as wide as its widest block: ask the room around it.
+        const { paddingLeft, paddingRight } = getComputedStyle(preview);
+        const room = preview.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+        const normal = Math.min(limit, room);
         const measureOf = (step) => {
             const pct = step === '65' ? 65 : step === '90' ? 90 : 0;
-            return Math.min(Math.max(limit, pane * pct / 100), prose);
+            return Math.min(Math.max(limit, pane * pct / 100), room);
         };
         const shown = new Set(['now']);
         if (measureOf('65') > normal + 0.5) shown.add('65');

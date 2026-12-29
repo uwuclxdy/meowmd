@@ -251,14 +251,18 @@ body.resizing { user-select: none; }
 }
 .preview-content:focus-visible { outline-offset: -3px; }
 [data-mode="split"] .preview-content { padding: var(--space-5) var(--gutter) var(--space-16) var(--space-3); }
+/* As wide as its widest block: text, tables and code start at one left edge. */
 .preview-content .prose {
   --measure: 43rem;
-  max-width: none;
+  width: fit-content;
+  min-width: min(100%, var(--measure));
+  max-width: 100%;
+  margin-inline: auto;
   overflow-wrap: anywhere;
 }
 html[data-width="65"] .preview-content .prose { --measure: max(43rem, 65cqi); }
 html[data-width="90"] .preview-content .prose { --measure: max(43rem, 90cqi); }
-.prose > * { max-width: var(--measure); margin-inline: auto; }
+.prose > * { max-width: var(--measure); }
 .prose > :is(.table-wrap, .code-block, pre) {
   width: fit-content;
   min-width: min(100%, var(--measure));
