@@ -24,6 +24,8 @@ function chunkAt({ chunks }, offset) {
 
 // `reader` everywhere below: see the Session's.
 
+const noteRefs = (tokens = []) => tokens.flatMap((token) => (token.type === 'footnoteRef' ? [token] : noteRefs(token.tokens)));
+
 // Reads the source again with at..end replaced by `text`: only the blocks it
 // touches and one on either side, as long as those two come out as they were.
 export function reread(marked, doc, at, end, text) {
@@ -55,6 +57,12 @@ export function reread(marked, doc, at, end, text) {
         }
         const defs = (list) => list.map((chunk) => chunk.defs).join();
         if (read.math || defs(old) !== defs(read.chunks)) break;
+        // The plugin counts a reference it reads again as one more, and names it so.
+        if (hasNotes) {
+            const [was, now] = [old, read.chunks].map((list) => noteRefs(list.flatMap((chunk) => chunk.leaves)));
+            if (now.length !== was.length) break;
+            now.forEach((ref, n) => { ref.index = was[n].index; });
+        }
         for (const chunk of read.chunks) chunk.start += start;
         return { ...edit, from: lo, to: hi + 1, old, chunks: read.chunks };
     }

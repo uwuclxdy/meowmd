@@ -7,7 +7,7 @@ import { Session, difference } from './session.js';
 import { emit, look, marksAt } from './units.js';
 
 const CONTAINER = 'li, blockquote, .callout-body';
-// PLACEHOLDER(copy): what a screen reader calls the open piece
+// What a screen reader calls the open piece.
 const NAMES = {
     para: 'paragraph', head: 'heading', item: 'list item', cell: 'table cell',
     code: 'code source', html: 'html source', note: 'footnote source', source: 'markdown source',
@@ -15,7 +15,7 @@ const NAMES = {
 const ELEMENT = { link: 'A', codespan: 'CODE', strong: 'STRONG', em: 'EM', del: 'DEL' };
 const lineStart = (text, at) => (at > 0 ? text.lastIndexOf('\n', at - 1) + 1 : 0);
 
-export function initTyping({ marked, input, preview, body, safeHtml, dress, onText, onDrawn, onTyped }) {
+export function initTyping({ marked, input, preview, body, safeHtml, dress, onInput, onText, onDrawn, onTyped }) {
     const secret = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
     const leafOf = new WeakMap();
     const chunkOf = new WeakMap();
@@ -28,7 +28,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
     let host = null;            // the element of the open piece
     let field = null;           // { area, range, hidden }: a source opened in place
     let draft = null;           // the element of a piece not in the source yet
-    let composing = false;
+    let word = null;            // { el, take }: what an input method is still writing
     let pressing = null;        // where the pointer went down
     let touch = false;
     let busy = false;           // focus moves on our own account
@@ -341,6 +341,35 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
         else if (box.top < view.top + 12) preview.scrollTop -= view.top + 12 - box.top;
     }
 
+    /* ---------- an unfinished word ---------- */
+
+    // Until an input method is done, its field is the browser's and the Session
+    // knows nothing of the word. Every end of it comes through `finish`: the
+    // browser's own, `settle`, or a plain letter after the field was rewritten,
+    // which drops a composition without an event.
+    function compose(el, take) {
+        if (word) finish();
+        word = { el, take };
+    }
+    function finish() {
+        const { take } = word;
+        word = null;
+        take();
+    }
+    // Takes the word as it stands, before the page itself reads or writes its field.
+    function settle() {
+        if (!word) return;
+        const { el } = word;
+        finish();
+        if (document.activeElement !== el) return;
+        // The browser goes on with its own composition until the field is left.
+        busy = true;
+        el.blur();
+        el.focus({ preventScroll: true });
+        busy = false;
+    }
+    document.addEventListener('compositionend', (e) => { if (e.target === word?.el) finish(); });
+
     /* ---------- open and close ---------- */
 
     function mount(el) {
@@ -386,9 +415,9 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
     }
 
     function close() {
+        settle();
         if (field) closeSource();
         if (!host) return;
-        composing = false;
         const { slot } = desk;
         const empty = !look(slot.units).length;
         unmount();
@@ -415,7 +444,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
         const top = (leaf.el || leaf.chunk.nodes?.find((node) => node.nodeType === 1))?.getBoundingClientRect().top;
         // Closing a piece above the click can move the target out from under it.
         if (where.x !== undefined && !TEXT_KINDS.has(leaf.kind) && stands(leaf)) {
-            where = { inside: pointOffset(rangeOf(leaf), where) };
+            where = { inside: pointOffset(withLine(rangeOf(leaf)), where) };
         }
         const before = shownSource;
         const at = placeOf(leaf);
@@ -429,7 +458,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
         const ready = TEXT_KINDS.has(leaf.kind) && leaf.el && desk.open(leaf) && bind(desk.slot.units, leaf.el);
         if (!ready) {
             desk.slot = null;
-            openSource(rangeOf(leaf), where);
+            openSource(withLine(rangeOf(leaf)), where);
         } else {
             mount(leaf.el);
             draw(host, desk.slot.units);
@@ -456,7 +485,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
 
     function openAt(caret) {
         const leaf = desk.leafAt(caret.from);
-        if (leaf) openLeaf(leaf, { offset: caret.from, end: caret.to });
+        if (leaf) openLeaf(leaf, { offset: caret.from, end: caret.to, onLine: caret.onLine });
     }
 
     /* ---------- source in place ---------- */
@@ -501,9 +530,35 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
         };
     }
 
+    // A fenced block with nothing between its fences has no line to type on. The
+    // field shows one, at `line`, and the document gets it with the first letter:
+    // `bare` is the text without it.
+    function withLine(range) {
+        const { leaf, text, chunk } = range;
+        if (leaf.kind !== 'code' || leaf.from < 0 || leaf.token.codeBlockStyle === 'indented' || leaf.token.text) return range;
+        const last = chunk ? leaf.to : text.length;
+        const found = text.indexOf('\n', chunk ? leaf.from : 0);
+        const end = found === -1 || found > last ? last : found;
+        if (end < last && !text.slice(end + 1, last).split('\n', 1)[0].replace(/[\s>]/g, '')) return range;
+        const added = '\n' + (chunk ? leaf.box.cont : '');
+        return { ...range, text: text.slice(0, end) + added + text.slice(end), bare: text, line: end + added.length };
+    }
+
+    // The caret in a field that stands at a place of the document.
+    function caretAt(range, text, offset) {
+        let caret = 0;
+        while (caret < text.length && range.at + range.pack(text.slice(0, caret)).length < offset) caret++;
+        return caret;
+    }
+
     // Offset in a source field where a point of the drawn piece was clicked.
-    function pointOffset({ leaf, text, chunk, hidden }, { x, y }) {
+    function pointOffset(range, { x, y }) {
+        const { leaf, text, chunk, hidden } = range;
         let fallback = 0;
+        if (leaf.tokens) {
+            fallback = caretAt(range, text, leaf.chunk.start + Math.max(leaf.start, leaf.from));
+            if (leaf.label) fallback += leaf.label + /^[ \t]*(?:\n[ \t>]*)?/.exec(text.slice(fallback + leaf.label))[0].length;
+        }
         if (leaf.kind === 'note') {
             const marker = `[^${leaf.token.label}]:`;
             const at = text.indexOf(marker);
@@ -552,7 +607,8 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
             }
         }
         if (!point) return fallback;
-        tokens.lastIndex = fallback;
+        // A whole block is read from its first word on, wherever the piece is in it.
+        tokens.lastIndex = chunk && leaf.tokens ? 0 : fallback;
         for (let part; (part = tokens.exec(text));) {
             const raw = part[0];
             if (raw.length > 1 && raw[0] === '<') continue;
@@ -616,13 +672,18 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
             area.style.height = area.scrollHeight + area.offsetHeight - area.clientHeight + 'px';
         };
         const offsets = () => {
-            const at = (n) => range.at + range.pack(area.value.slice(0, n)).length;
-            return { from: at(area.selectionStart), to: at(area.selectionEnd) };
+            const { value, selectionStart, selectionEnd } = area;
+            const bare = value === range.text && range.bare !== undefined;
+            // The added line is no place in the document yet.
+            const most = bare ? range.at + range.pack(range.bare).length : Infinity;
+            const at = (n) => Math.min(most, range.at + range.pack(value.slice(0, n)).length);
+            const onLine = bare && selectionStart === range.line && selectionEnd === range.line;
+            return { from: at(selectionStart), to: at(selectionEnd), onLine };
         };
         desk.history.running = false;
         area.addEventListener('input', size);
         trackInput(area, offsets, (kind, before, after) => {
-            const packed = range.pack(area.value);
+            const packed = range.pack(area.value === range.text ? range.bare ?? range.text : area.value);
             desk.writeText(range.at, range.end, packed, kind, before, after);
             range.end = range.at + packed.length;
         });
@@ -631,7 +692,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
         area.focus({ preventScroll: true });
         busy = false;
         let caret = clicked !== null ? clicked : where === 'end' ? area.value.length : where.inside || 0;
-        if (where.offset !== undefined) while (caret < area.value.length && range.at + range.pack(area.value.slice(0, caret)).length < where.offset) caret++;
+        if (where.offset !== undefined) caret = where.onLine && range.line !== undefined ? range.line : caretAt(range, area.value, where.offset);
         area.setSelectionRange(caret, caret);
         if (text !== range.text) {
             const packed = range.pack(text);
@@ -738,7 +799,6 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
 
     // What the browser itself put into the piece (an input method, autocorrect).
     function takeTyped(event) {
-        composing = false;
         const { units } = desk.slot;
         const text = leavesOf(host).map((node) => (node.nodeType === 3 ? node.data : node.nodeName === 'BR' ? '\n' : '\ufffc')).join('');
         const was = units.map((unit) => unit.ch).join('');
@@ -784,9 +844,15 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
     }
 
     body.addEventListener('beforeinput', (e) => {
-        if (e.target !== host || composing || e.isComposing) return;
+        if (e.target !== host) return;
         const type = e.inputType;
         if (!e.cancelable || type === 'insertCompositionText') return;
+        if (word || e.isComposing) {
+            // Letters are the input method's. A new line, a style or undo ends its word.
+            if (!/^(?:insert(?:Paragraph|LineBreak|From(?!Composition))|format|history)/.test(type)) return;
+            settle();
+            if (e.target !== host) return e.preventDefault();
+        }
         e.preventDefault();
         if (!readSelection()) return;
         const [target] = e.getTargetRanges();
@@ -810,13 +876,18 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
     body.addEventListener('compositionstart', (e) => {
         if (e.target !== host) return;
         readSelection();
-        composing = true;
+        const piece = host;
+        compose(piece, () => { if (host === piece) takeTyped(); });
     });
-    body.addEventListener('compositionend', (e) => { if (e.target === host && composing) takeTyped(); });
-    body.addEventListener('input', (e) => { if (e.target === host && !composing) takeTyped(e); });
+    body.addEventListener('input', (e) => {
+        if (e.target !== host) return;
+        if (!word) takeTyped(e);
+        else if (!e.isComposing) finish();
+    });
     body.addEventListener('paste', (e) => {
         if (e.target !== host && !host?.contains(e.target)) return;
         e.preventDefault();
+        settle();
         const text = e.clipboardData.getData('text/plain');
         if (!text || !readSelection()) return;
         if (/\n[ \t]*\r?\n/.test(text.trim())) restructure(() => desk.paste(text));
@@ -901,7 +972,14 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
     }
 
     body.addEventListener('keydown', (e) => {
-        if (e.isComposing) return;
+        const mod = e.ctrlKey || e.metaKey;
+        const key = e.key.toLowerCase();
+        const shortcut = mod && !e.altKey && !e.shiftKey && (e.code === 'Backquote' ? '`' : ['b', 'i', '`', 'k'].find((one) => one === key));
+        if (e.isComposing) {
+            // 229: the input method took the key itself.
+            if (!shortcut || e.keyCode === 229 || e.target !== host) return;
+            settle();
+        }
         if (field && e.target === field.area) {
             if (e.key !== 'Escape') return;
             e.preventDefault();
@@ -913,8 +991,6 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
         }
         if (!host || e.target !== host || !readSelection()) return;
         const { slot, from, to } = desk;
-        const mod = e.ctrlKey || e.metaKey;
-        const key = e.key.toLowerCase();
         let mine = true;
         if (e.key === 'Escape') {
             const at = slot.leaf ? null : slot.at;
@@ -929,9 +1005,8 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
         } else if (e.key === 'Backspace' && from === to && from === 0) backAtStart();
         else if (mod && e.key === 'Enter') openLink(desk.linkHere?.el);
         else if (e.key.startsWith('Arrow')) mine = edgeKey(e);
-        else if (mod && !e.altKey && !e.shiftKey && 'bi'.includes(key)) change(() => desk.mark(key === 'b' ? 'strong' : 'em'));
-        else if (mod && !e.altKey && !e.shiftKey && (e.key === '`' || e.code === 'Backquote')) change(() => desk.mark('codespan'));
-        else if (mod && !e.altKey && !e.shiftKey && key === 'k') askAddress();
+        else if (shortcut === 'k') askAddress();
+        else if (shortcut) change(() => desk.mark({ b: 'strong', i: 'em', '`': 'codespan' }[shortcut]));
         else mine = false;
         if (mine) e.preventDefault();
     });
@@ -981,7 +1056,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
     /* ---------- undo ---------- */
 
     function rewind(forward) {
-        if (composing) return;
+        settle();
         if (draft && !desk.slot.leaf && !desk.slot.units.length) return leaveDraft();
         const inEditor = document.activeElement === input;
         const { history } = desk;
@@ -1004,7 +1079,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
         input.focus();
     }
     document.addEventListener('keydown', (e) => {
-        if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+        if (!(e.ctrlKey || e.metaKey) || e.altKey || e.keyCode === 229) return;
         const key = e.key.toLowerCase();
         if (key !== 'z' && key !== 'y') return;
         const { target } = e;
@@ -1014,36 +1089,33 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
     });
     function trackInput(area, offsets, record) {
         let before;
-        let composingHere = false;
+        const composing = () => word?.el === area;
         const moved = () => {
-            if (area !== document.activeElement || composingHere || !desk.history.running) return;
+            if (area !== document.activeElement || composing() || !desk.history.running) return;
             const { from, to } = offsets();
             if (from !== to || from !== desk.history.done.at(-1).to.to) desk.history.running = false;
         };
         area.addEventListener('selectionchange', moved);
         area.addEventListener('keydown', moved);
         area.addEventListener('beforeinput', (e) => {
-            if (composingHere) return;
             if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
                 e.preventDefault();
                 return rewind(e.inputType === 'historyRedo');
             }
-            before = offsets();
+            if (!composing()) before = offsets();
         });
         area.addEventListener('compositionstart', () => {
             before = offsets();
-            composingHere = true;
-        });
-        area.addEventListener('compositionend', () => {
-            composingHere = false;
-            if (area.isConnected) record('type', before, offsets());
+            compose(area, () => { if (area.isConnected) record('type', before, offsets()); });
         });
         area.addEventListener('input', (e) => {
-            if (!composingHere && !e.isComposing) record(kindOf(e.inputType), before, offsets());
+            if (!composing()) record(kindOf(e.inputType), before, offsets());
+            else if (!e.isComposing) finish();
         });
     }
     trackInput(input, () => ({ from: input.selectionStart, to: input.selectionEnd }), (kind, before, after) => {
         desk.note(input.value, kind, before, after);
+        onInput();
     });
 
     /* ---------- pointer ---------- */
@@ -1079,8 +1151,10 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
         touch = e.pointerType === 'touch';
         if (e.button !== 0) return;
         pressing = { x: e.clientX, y: e.clientY };
+        if (touch || !host?.contains(e.target)) return;
+        settle();
         // A selection that starts in an editable element cannot leave it.
-        if (!touch && host?.contains(e.target)) {
+        if (host) {
             host.tabIndex = -1;
             host.removeAttribute('contenteditable');
         }
@@ -1103,6 +1177,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
         // A press on a link leaves the selection of before where it was.
         const dragged = !e || !pressing || e.detail > 1 || Math.hypot(e.clientX - pressing.x, e.clientY - pressing.y) > 4;
         pressing = null;
+        if (e) settle();
         const target = e?.target;
         const selection = getSelection();
         const ends = selection.isCollapsed ? [] : [selection.anchorNode, selection.focusNode];
@@ -1246,7 +1321,7 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
         placeLink(bubble);
     }
     document.addEventListener('selectionchange', () => {
-        if (host && touch && !composing && !pressing && readSelection()) showLink();
+        if (host && touch && !word && !pressing && readSelection()) showLink();
     });
 
     function askAddress() {
@@ -1256,7 +1331,6 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
         const form = document.createElement('form');
         form.className = 'popover link-field';
         const address = Object.assign(document.createElement('input'), { type: 'text', className: 'input', spellcheck: false, autocomplete: 'off' });
-        // PLACEHOLDER(copy)
         address.setAttribute('aria-label', 'link address');
         address.placeholder = 'https://';
         address.value = old ? old.href.replaceAll('&amp;', '&') : '';
@@ -1312,7 +1386,14 @@ export function initTyping({ marked, input, preview, body, safeHtml, dress, onTe
             close();
             desk.writeText(at, end, text, 'step', { from: at, to: end }, { from, to });
         },
-        flush() { if (host && !look(desk.slot.units).length) close(); },
+        // On the way out: an unfinished word goes with the page.
+        flush() {
+            if (!host || look(desk.slot.units).length) return;
+            word = null;
+            close();
+        },
+        settle,
+        get composing() { return word?.el || null; },
         get text() { return desk?.text ?? input.value; },
         get open() { return !!(host || field || desk?.slot); },
     };

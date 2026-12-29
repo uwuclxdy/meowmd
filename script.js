@@ -105,7 +105,6 @@ just start typing :3`;
     }, 20000);
 
     let notSavedEl = null;
-    // PLACEHOLDER(copy)
     const SAVE_ERROR = 'storage is full or blocked';
     function showNotSaved() {
         if (!notSavedEl) {
@@ -119,11 +118,9 @@ just start typing :3`;
                     <div class="toast-msg"></div>
                     <button class="btn btn-sm btn-secondary" type="button" id="notSavedDownload"></button>
                 </div>`;
-            // PLACEHOLDER(copy)
             notSavedEl.querySelector('.toast-title').textContent = 'not saved';
             notSavedEl.querySelector('.toast-msg').textContent = SAVE_ERROR;
             const btn = notSavedEl.querySelector('#notSavedDownload');
-            // PLACEHOLDER(copy)
             btn.textContent = 'download';
             btn.addEventListener('click', () => downloadMdBtn.click());
             toastStackEl.appendChild(notSavedEl);
@@ -271,10 +268,15 @@ just start typing :3`;
         if (editorContainer.dataset.mode !== 'preview') input.focus();
     }
 
+    // An unfinished word is part of the pane only once it is settled.
+    function settledSelection() {
+        typing.settle();
+        const { selectionStart: start, selectionEnd: end, value } = input;
+        return { start, end, selected: value.slice(start, end) };
+    }
+
     function wrapSelection(before, after, placeholder) {
-        const start = input.selectionStart;
-        const end = input.selectionEnd;
-        const selected = input.value.slice(start, end);
+        const { start, end, selected } = settledSelection();
         if (selected) {
             setInputRange(before + selected + after, start, end,
                 start + before.length, start + before.length + selected.length);
@@ -285,9 +287,7 @@ just start typing :3`;
     }
 
     function applyLink() {
-        const start = input.selectionStart;
-        const end = input.selectionEnd;
-        const selected = input.value.slice(start, end);
+        const { start, end, selected } = settledSelection();
         if (selected) {
             setInputRange(`[${selected}](url)`, start, end, start + 1, start + 1 + selected.length);
         } else {
@@ -296,9 +296,7 @@ just start typing :3`;
     }
 
     function applyInlineCode() {
-        const start = input.selectionStart;
-        const end = input.selectionEnd;
-        const selected = input.value.slice(start, end);
+        const { start, end, selected } = settledSelection();
         if (selected && selected.includes('\n')) {
             setInputRange('```\n' + selected + '\n```', start, end,
                 start + 4, start + 4 + selected.length);
@@ -315,12 +313,11 @@ just start typing :3`;
             if (saveDocument()) {
                 showToast('success', 'saved', 'autosaved to this browser');
             } else {
-                // PLACEHOLDER(copy)
                 showToast('danger', 'not saved', SAVE_ERROR);
             }
             return;
         }
-        if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || document.activeElement !== input) return;
+        if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.keyCode === 229 || document.activeElement !== input) return;
         const k = e.key.toLowerCase();
         if (k === 'b') {
             e.preventDefault();
@@ -360,7 +357,8 @@ just start typing :3`;
         editorHighlightWrap.classList.add('no-highlight');
     }
     function renderEditorHighlight() {
-        if (editorContainer.dataset.mode === 'preview') {
+        // The browser's mark on an unfinished word would cover it in a copy that lies behind.
+        if (editorContainer.dataset.mode === 'preview' || typing?.composing === input) {
             highlightPending = true;
             return;
         }
@@ -560,6 +558,7 @@ just start typing :3`;
         marked: window.marked, input, preview, body: previewBody, safeHtml,
         dress: dressBlocks,
         onDrawn: blocksDrawn,
+        onInput: () => textChanged(),
         onText: writeEditor,
         onTyped(kind) {
             syncEmptyNote();
@@ -769,7 +768,6 @@ just start typing :3`;
     function syncContentsUi() {
         const open = contentsExpanded();
         sidebarToggle.setAttribute('aria-expanded', String(open));
-        // PLACEHOLDER(copy)
         if (contentsTip) contentsTip.textContent = open ? 'close contents' : 'open contents';
     }
     function updateTocActive() {
@@ -1129,24 +1127,22 @@ just start typing :3`;
         const files = Array.from(e.dataTransfer.files || []);
         if (!files.length) return;
         if (files.length !== 1) {
-            // PLACEHOLDER(copy)
             showToast('warning', 'ignored', 'drop one file at a time');
             return;
         }
         const file = files[0];
         if (!/\.(md|markdown)$/i.test(file.name)) {
-            // PLACEHOLDER(copy)
             showToast('warning', 'ignored', 'only markdown files open here');
             return;
         }
         if (!e.target.closest('.editor-shell')) {
-            // PLACEHOLDER(copy)
             showToast('warning', 'ignored', 'drop it on the editor');
             return;
         }
         const reader = new FileReader();
         reader.onload = () => {
             if (typeof reader.result !== 'string') return;
+            typing.settle();
             if (input.value.trim() !== '' && !window.confirm('replace the current document with this file?')) return;
             const text = reader.result.replace(/\r\n?/g, '\n');
             setInputRange(text, 0, input.value.length, text.length, text.length);
@@ -1358,13 +1354,11 @@ just start typing :3`;
             content.insertBefore(message, pre);
         }
         const label = document.createElement('span');
-        // PLACEHOLDER(copy)
         label.textContent = 'diagram unavailable';
         const detail = document.createElement('code');
         detail.textContent = text || '';
         message.replaceChildren(label, detail);
         if (toast) {
-            // PLACEHOLDER(copy)
             showToast('danger', 'diagram unavailable', 'showing the source');
         }
     }
@@ -1451,6 +1445,8 @@ just start typing :3`;
     renderPreview();
     renderEditorHighlight();
     updateWordCount();
-    input.addEventListener('input', (e) => { if (!e.isComposing) textChanged(); });
-    input.addEventListener('compositionend', () => textChanged());
+    input.addEventListener('input', () => {
+        if (!typing) textChanged();
+        else if (typing.composing === input) markEditorStale();
+    });
 })();

@@ -294,6 +294,11 @@ test('a composition before repeated letters stays outside their marks', () => {
     assert.equal(session.text, 'xaq**aa** z');
 });
 
+test('a phone keyboard correcting a word on either side of the caret changes that word', () => {
+    assert.deepEqual(difference('teh cat', 'the cat', { from: 3, to: 3 }), { at: 1, end: 3, text: 'he' });
+    assert.deepEqual(difference('cat teh', 'cat the', { from: 4, to: 4 }), { at: 5, end: 7, text: 'he' });
+});
+
 test('undoing a selection replacement in the editor keeps the preceding typing', () => {
     const session = open('middle');
     session.note('middlea', 'type', { from: 6, to: 6 }, { from: 7, to: 7 });

@@ -315,6 +315,9 @@ export function readSource(marked, source, { links = null, notes = null } = {}) 
         chunks.at(-1).tokens.push(token);
         if (token.type === 'html') open = openAfter(token.raw, open);
     }
+    // The plugin only starts its count again when a reference is drawn, and a
+    // source is also read without that.
+    for (const [n, { refs }] of (foot?.items || []).entries()) for (const ref of refs) ref.id = String(n + 1);
     if (!chunks.length) chunks.push({ line: 0, tokens: [] });
     chunks.forEach((chunk, n) => {
         const next = chunks[n + 1]?.line ?? Infinity;
